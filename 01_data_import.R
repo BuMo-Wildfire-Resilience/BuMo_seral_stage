@@ -31,29 +31,9 @@ hnfr_forest <- st_intersection(hnfr, hflb)
 hnfr_forest <- hnfr_forest |> 
   st_buffer(dist = 0)
 
-hnfr_forest
-st_write(hnfr_forest, fs::path(spatialOutDir, "BEC_hnfr_BuMo_test1.gpkg"), append = FALSE)
+#hnfr_forest
+st_write(hnfr_forest, fs::path(spatialOutDir, "hnfr_BuMo_forest_mask.gpkg"), append = FALSE)
 
-
-
-# fix geometry 
-
-# try a second option: 
-#mask <- hflb
-#mask_u <- st_union(st_geometry(mask)) |> st_make_valid()
-#hnfr_masked <- st_difference(hnfr, mask_u)
-#st_write(hnfr_masked, fs::path(spatialOutDir, "BEC_hnfr_BuMo_test2.gpkg"), append = FALSE)
-
-
-# hnfr_masked1 <- st_intersection(hnfr, mask_u)
-# st_write(hnfr_masked1, fs::path(spatialOutDir, "BEC_hnfr_BuMo_test3.gpkg"), append = FALSE)
-
-
-
-#mapview::mapview(hnfr_forest,  zcol='fr')
-
-
-#st_write(hflb , fs::path(spatialDir, "HFLB", "hflb_mask_aoi50.gpkg"))
 
 # read in BEC zones as check 
 bec <- st_read(fs::path(spatialOutDir, "BEC_BuMo.gpkg"))
@@ -110,7 +90,7 @@ bec_key <- tribble(
 ####################################################3
 # check 1: 
 # review which bec zones are in each fire regime 
-hnfr_bec <- st_intersection(hnfr, bec) 
+hnfr_bec <- st_intersection(hnfr_forest, bec) 
 
 hnfr_bec1 <- hnfr_bec |> 
   st_buffer(dist = 0) |> 
@@ -119,30 +99,30 @@ hnfr_bec1 <- hnfr_bec |>
   mutate(area_Ha = as.numeric(st_area(geom) * 0.0001))
 
 
-# # if the MAP_LABEL is not in the HNFR grouping (according to the tabel then flag this polygon)
-# hnfr_bec2 <- hnfr_bec1 |> 
-#   left_join(bec_key) |> 
-#   mutate(matched = ifelse(HNFR_table == HNFR, T, F))
+unique(hnfr_bec1$hflb)
 
-st_write(hnfr_bec1, fs::path(spatialOutDir, "BEC_hnfr_BuMo.gpkg"), append = FALSE)
+hnfr_bec2 <- hnfr_bec1 |> 
+  select(c("HNFR",  "area_Ha",  "AOI" ,"ZONE" , "MAP_LABEL","HNFR_table", "matched", "geom"))
 
-
-# for each polygon 
-
-hnfr_bec1 <- hnfr_bec1 |> 
-  mutate(bec_match = case_when(
-    HNFR =
-    
-  ))
+st_write(hnfr_bec2, fs::path(spatialOutDir, "BEC_hnfr_BuMo_forest_mask.gpkg"), append = FALSE)
 
 
-hnfr_bec_df <- hnfr_bec1 |> 
-  st_drop_geometry() |> 
-  group_by(HNFR, MAP_LABEL) |> 
-  dplyr::summarise(Area=sum(area_Ha), min_area_Ha=min(area_Ha)) |> 
-  dplyr::arrange(HNFR)
-  
-  distinct()
+## we now have a forest area matched by HNFR + BEC and shows which bec zones need to be dropped (ie. 
+## different bec zone due to small size 
+## Q; shoudl these BEC zones be dropped all together )
+
+
+
+# we have now 
+# 1) masked for the forest areas (using the HNFR land type)
+
+
+
+
+
+
+
+
   
 # Cross tabulate BUMO's regime with BEC
 HNFR_up %>%
