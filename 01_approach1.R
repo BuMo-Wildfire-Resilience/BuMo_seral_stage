@@ -1,9 +1,11 @@
 #02:_approach_1
 
 # estimate the fire cycles from published estimates. 
-
 # convert the long term fire cycles to expected seral amounts based on survivorship model 
 # estimate range of confidence
+
+
+# sensitivity analysis with varying value of c 
 
 
 # set up libraries
@@ -12,6 +14,9 @@ library(terra)
 library(dplyr)
 library(ggplot2)
 library(tidyr)
+library(stringr)
+library(purrr)
+library(scales)
 
 
 # set up data folders # note these are shared with other github repos for BuMo project 
@@ -23,18 +28,16 @@ OutDir <- '../BuMo_data_prep/out'
 dataOutDir <- file.path(OutDir,'data')
 spatialOutDir <- file.path(OutDir,'spatial')
 
-
-# read in teh prepared file 
+# read in the prepared file 
 becfr <-st_read(fs::path(spatialOutDir, "BEC_hnfr_BuMo_forest_mask.gpkg"))
 
-
-# # check teh size of the false bec units 
+# # # check the size of the false bec units 
 # aa <- becfr |>
-#   st_drop_geometry() |> 
+#   st_drop_geometry() |>
 #   dplyr::select("matched", "area_Ha")
 # 
 # max_area <- 100  # only show polygons up to 50 ha
-# 
+# # 
 # aa |>
 #   dplyr::filter(area_Ha <= max_area) |>
 #   ggplot(aes(x = area_Ha, fill = matched)) +
@@ -49,34 +52,38 @@ becfr <-st_read(fs::path(spatialOutDir, "BEC_hnfr_BuMo_forest_mask.gpkg"))
 # TODO: decided how to deal with these - for now they will be dropped and % area values based on only confirmed bec options 
 
 
+
+
 # Create a central table with the base line areas and values per HNFR
+# this includes excluding areas where unmatched BEC zones (ie small areas removed by threshold filter)
 
 bdf <- becfr |> 
   st_drop_geometry() |> 
   filter(matched == TRUE) |> 
-  select(-AOI, -ZONE) |> 
-  group_by(HNFR, MAP_LABEL, HNFR_table) |> 
-  summarise(becfr_area_ha = sum(area_Ha))
-
-
+  mutate(subzone = sub("[0-9].*$", "", MAP_LABEL)) |> 
+  group_by(HNFR,subzone, HNFR_table) |> 
+  summarise(becfr_area_ha = sum(area_Ha)) 
+  
 bdf <- bdf |> 
   group_by(HNFR) |> 
   mutate(hnfr_total_ha = sum(becfr_area_ha)) |> 
   ungroup() |> 
   rowwise() |> 
-  mutate(becfr_percent_hnfr = round((becfr_area_ha/hnfr_total_ha)*100,1))
-
+  mutate(becfr_percent_hnfr = round((becfr_area_ha/hnfr_total_ha)*100,1)) |>
+  select(-HNFR_table)
+ 
 # Table contains 
 # HNFR  - fire regime
-# MAP_LABEL - bec zone
-# HNFR_table - fires-regime
+# Subzone - bec zone
 # becfr_area_ha - area of the bec zone 
 # hnfr_total_ha - total area of HNFR group 
 # becfr_percent_hnfr - the percent the bec zone contributes to HNFR total  
 
 write.csv(bdf, fs::path(dataOutDir, "bumo50k_forest_bec_hnfr_area_pc.csv"))
 
-########################################################################
+
+############################################################################
+
 # Create a Survivorship curve function
 
 # Proportion of a population in each age class under a Weibull distribution
@@ -95,401 +102,375 @@ age_class_props <- function(Y, M,O, b, c) {
   )
 }
 
-# set up tables by fire regime and by bec zones 
-
-# input the BEC serel stage table- not this also includes so variability over groups 
-
-fire_regime <- tibble::tribble(
-  ~fire_zone, ~bec_group,                                              ~early_mid, ~mid_mature, ~mature_old,
-  "4a",       "SBPS/SBS-Dry (SBPSmc, SBSdk, SBSdw3)",                   40,         100,         140,
-  "4b",       "SBS Moist (SBSmc2, SBSmc3)",                             40,         100,         140,
-  "6a",       "ICH Moist (ICHmc1, ICHmc2)",                             40,         100,         250,
-  "6b",       "ESSF Moist (ESSFmc, ESSFmcw)",                           40,         120,         250,
-  "7",        "ESSF Moist (ESSFmv1, ESSFmv3)",                          40,         120,         250,
-  "7",        "SBS Wet (SBSwk3)",                                       40,         100,         140,
-  "8",        "ESSF Moist (ESSFmk, ESSFmkw) and ESSF Wet (ESSFwv)",     40,         120,         250,
-  "8",        "Coast Moist (CWHws1) and Coast Wet (CWHws2)",            40,          80,         250,
-  "8",        "High Elevation (parkland and alpine variants)",          NA,          NA,          NA
-) |>
-  mutate(
-    Young  = if_else(is.na(early_mid), "Not calculated", paste0("<", early_mid)),
-    Mid    = if_else(is.na(early_mid), NA, paste0(early_mid, "-", mid_mature)),
-    Mature = if_else(is.na(early_mid), NA, paste0(mid_mature, "-", mature_old)),
-    Old    = if_else(is.na(early_mid), NA, paste0(">", mature_old))
-  )
 
 
-# create a table based on zone age class 
-fire_regime_bec <-  tibble::tribble(
-  ~MAP_LABEL, ~HNFR, ~confident,   ~early_mid, ~mid_mature, ~mature_old,
-  "SBPSmc",   "4a",        TRUE,      40,         100,         140,
-  "SBSdk",    "4a",        TRUE,      40,         100,         140,
-  "SBSdw3",   "4a",        TRUE,      40,         100,         140,
-  "SBSdw2",   "4a",        FALSE,     40,         100,         140,
-  "SBPSxc",   "4a",        FALSE,     40,         100,         140,
-  "SBPSdc",   "4a",        FALSE,     40,         100,         140,
-  "MSxv",     "4a",        FALSE,     40,         100,         140,
-  "SBSmc2",   "4b",        TRUE,      40,         100,         140,
-  "SBSmc3",   "4b",        TRUE,      40,         100,         140,
-  "SBPSmk",   "4b",        FALSE,     40,         100,         140,
-  "SBSmk1",   "4b",        FALSE,     40,         100,         140,
-  "ICHmc1",   "6a",        TRUE,       40,         100,         250,
-  "ICHmc2",   "6a",        TRUE,       40,         100,         250,
-  "ESSFmc",   "6b",        TRUE,       40,         120,         250,
-  "ESSFmcw",  "6b",        TRUE,       40,         120,         250,
-  "ESSFxv1",  "6b",        FALSE,       40,         120,         250,
-  "ESSFxvp",  "6b",        FALSE,       40,         120,         250,
-  "ESSFmv1",  "7",         TRUE,        40,         120,         250,
-  "ESSFmv3",  "7",         TRUE,        40,         120,         250,
-  "SBSwk3",   "7",         TRUE,       40,         100,         140,
-  "SBSwk3a",  "7",         TRUE,       40,         100,         140,
-  "BWBSdk",   "7",         FALSE,       40,         100,         140,
-  "CWHds2",   "7",         FALSE,       40,         100,         140,
-  "ESSFmk",   "8",         TRUE,       40,         120,         250,
-  "ESSFmkw",  "8",        TRUE,        40,         120,         250,
-  "ESSFwv",   "8",         TRUE,       40,         120,         250,
-  "ESSFwvw",  "8",         FALSE,       40,         120,         250,
-  "ESSFmw",   "8",        FALSE,        40,         120,         250,
-  "CWHws1",   "8",         TRUE,       40,          80,         250,
-  "CWHws2",   "8",         TRUE,       40,          80,         250,
-  "MHmm1",    "8",         FALSE,       40,          80,         250,
-  "MHmm2",    "8",         FALSE,       40,          80,         250,
-  "CWHms2",   "8",         FALSE,       40,          80,         250,
-  "CWHvm1",   "8",         FALSE,       40,          80,         250,
-  "CWHvm2",   "8",         FALSE,       40,          80,         250,
-  "MHmmp",    "8",         FALSE,       NA,          NA,          NA,
-  "BAFAun",   "8",         FALSE,       NA,          NA,          NA,
-  "BAFAunp",  "8",         FALSE,       NA,          NA,          NA,
-  "CMAun",    "8",        FALSE,        NA,          NA,          NA,
-  "CMAunp",   "8",         FALSE,       NA,          NA,          NA,
-  "ESSFmcp",  "8",         FALSE,       NA,          NA,          NA,
-  "ESSFmkp",  "8",         FALSE,       NA,          NA,          NA,
-  "ESSFmvp",  "8",         FALSE,       NA,          NA,          NA,
-  "ESSFwvp",  "8",         FALSE,       NA,          NA,          NA
-) |>
-  mutate(
-    Young  = if_else(is.na(early_mid), "Not calculated", paste0("<", early_mid)),
-    Mid    = if_else(is.na(early_mid), NA, paste0(early_mid, "-", mid_mature)),
-    Mature = if_else(is.na(early_mid), NA, paste0(mid_mature, "-", mature_old)),
-    Old    = if_else(is.na(early_mid), NA, paste0(">", mature_old))
-  )
-
-
-
-
-
-#############################################################################3
-# input the fire regime estimates 
-#############################################################################
-
-## Run analysis based on Expected Fire cycle (per zone)
-
-# 1. The b range to test in each zone - based on expected fire cycles 
-b_ranges <- tribble(
-  ~fire_zone, ~b_min, ~b_max, ~b_step,
-  "4a",        35,     70,    10,
-  "4b",        70,     120,    10,
-  "6a",        120,    1000,    20,
-  "6b",       120,     250,    20,
-  "7",        250,     500,    20,
-  "8",        500,     1000,  20
-)
-
-# 2. Expand each range into one row per b value
-b_grid <- b_ranges |>
-  reframe(b = seq(b_min, b_max, by = b_step), .by = fire_zone)
-
-# 3. Join to the zones, add the c values, and run the function
-results <- fire_regime |>
-  filter(!is.na(early_mid)) |>
-  select(fire_zone, bec_group, early_mid, mid_mature, mature_old) |>
-  inner_join(b_grid, by = "fire_zone", relationship = "many-to-many") |>
-  mutate(
-    c = 0.1,
-    age_class_props(early_mid, mid_mature, mature_old, b, c)
-  )
-
-# plot the range of values 
-results_long <- results |>
-  pivot_longer(Young:Old, names_to = "age_class", values_to = "prop") |>
-  mutate(
-    age_class = factor(age_class, levels = c("Young", "Mid", "Mature", "Old")),
-    panel     = paste0("Zone ", fire_zone)
-  )
-
-p1 <- ggplot(results_long, aes(x = b, y = prop, colour = age_class)) +
-  geom_line(linewidth = 0.9) +
-  geom_point(size = 1.2) +
-  facet_wrap(~ panel, labeller = label_wrap_gen(35), scales = "free_x") +
-  scale_y_continuous(labels = scales::percent, limits = c(0, 1)) +
-  scale_colour_viridis_d(end = 0.9) +
-  labs(
-    x = "Weibull scale (b)",
-    y = "Proportion of area",
-    colour = "Age class",
-    title = "Age-class proportions across b values by zone",
-    subtitle = "c = 0.1"
-  ) +
-  theme_minimal() +
-  theme(legend.position = "bottom")
-
-p1 
-
-
-
-
-
-# # Full b range covering every zone
-# b_all <- seq(min(b_grid$b), max(b_grid$b), by = 5)
-# 
-# # Run every zone over the full range
-# results_full <- fire_regime |>
-#   filter(!is.na(early_mid)) |>
-#   select(fire_zone, bec_group, early_mid, mid_mature, mature_old) |>
-#   crossing(b = b_all) |>
-#   mutate(
-#     c = 0.1,
-#     age_class_props(early_mid, mid_mature, mature_old, b, c)
-#   )
-# 
-# results_long <- results_full |>
-#   pivot_longer(Young:Old, names_to = "age_class", values_to = "prop") |>
-#   mutate(
-#     age_class = factor(age_class, levels = c("Young", "Mid", "Mature", "Old")),
-#     panel     = paste0("Zone ", fire_zone, ": ", bec_group)
-#   )
-# 
-# # Grey boxes: from the left edge to each zone's b_min, and from b_max to the right edge
-# shade <- results_long |>
-#   distinct(panel, fire_zone) |>
-#   inner_join(
-#     b_grid |> summarise(b_min = min(b), b_max = max(b), .by = fire_zone),
-#     by = "fire_zone"
-#   ) |>
-#   reframe(xmin = c(-Inf, b_max), xmax = c(b_min, Inf), .by = panel)
-# 
-# p2 <- ggplot(results_long, aes(x = b, y = prop, colour = age_class)) +
-#   geom_rect(
-#     data = shade,
-#     aes(xmin = xmin, xmax = xmax, ymin = -Inf, ymax = Inf),
-#     inherit.aes = FALSE, fill = "grey88"
-#   ) +
-#   geom_line(linewidth = 0.9) +
-#   facet_wrap(~ panel, labeller = label_wrap_gen(35)) +
-#   scale_y_continuous(labels = scales::percent, limits = c(0, 1)) +
-#   scale_colour_viridis_d(end = 0.9) +
-#   labs(
-#     x = "Weibull scale (b)",
-#     y = "Proportion of area",
-#     colour = "Age class",
-#     title = "Age-class proportions across b values by zone",
-#     subtitle = "c = 0.1; grey = outside the zone's tested b range"
-#   ) +
-#   theme_minimal() +
-#   theme(legend.position = "bottom")
-# 
-# p2 
-
-#########################################################################3
-## Summary of findings based on the range of values 
-
-zone_summ <-  results |>
-  pivot_longer(Young:Old, names_to = "age_class", values_to = "prop") |>
-  mutate(age_class = factor(age_class, levels = c("Young", "Mid", "Mature", "Old"))) |>
-  group_by(fire_zone, age_class) |>
-  summarise(
-    n      = n(),
-    min    = min(prop),
-    max    = max(prop),
-    median = median(prop),
-    mean   = mean(prop),
-    sd     = sd(prop),
-    se     = sd / sqrt(n),
-    .groups = "drop"
-  ) |>
-  arrange(fire_zone, age_class)
-
-# TODO: check how to estimate the SD correctly for this 
-write.csv(zone_summ,  fs::path(dataOutDir, "expected_prop_bumofire_regime.csv"))
-
-
-# compare proportions across fire regime zones  
-ggplot(zone_summ, aes(x = fire_zone, y = mean, colour = age_class)) +
-  geom_errorbar(aes(ymin = pmax(mean - sd, 0), ymax = pmin(mean + sd, 1)),
-                width = 0.2, linewidth = 0.7) +
-  geom_point(size = 3) +
-  facet_wrap(~ age_class, nrow = 1) +
-  scale_y_continuous(labels = scales::percent) +
-  scale_colour_viridis_d(end = 0.9) +
-  labs(x = "Fire regime zone", y = "Mean proportion of area (± SD)") +
-  theme_minimal() +
-  theme(legend.position = "none")
-
-##############################################################################
-#TODO:  Generate a BEC zone table based on the  disturbance freq (muliple sources)
-# version 2 by bEC zone 
-
-# check this with Don first 
-
-library(tibble)
+########################################################################
+## create a central table to use for age class key range per Map label / subzone
 
 bec_key <- tribble(
-  ~MAP_LABEL, ~HNFR_table, ~internal_aoi, ~fr_bumo_min, ~fr_bumo_max, ~fr_stev, ~fr_daust_min, ~fr_daust_max, ~fr_prov_guide,
-  "SBPSmc",   "4a",        TRUE,           35,           70,           91,       NA,            NA,            100,
-  "SBSdk",    "4a",        TRUE,           35,           70,           92,       63,            307,           125,
-  "SBSdw3",   "4a",        TRUE,           35,           70,           NA,       NA,            NA,            125,
-  "SBSdw2",   "4a",        FALSE,          35,           70,           NA,       NA,            NA,            125,  # placeholder for 50km buffer
-  "SBPSxc",   "4a",        FALSE,          35,           70,           NA,       NA,            NA,            100,  # placeholder for 50km buffer
-  "SBPSdc",   "4a",        FALSE,          35,           70,           NA,       NA,            NA,            100,  # placeholder for 50km buffer
-  "MSxv",     "4a",        FALSE,          35,           70,           NA,       NA,            NA,            150,  # placeholder for 50km buffer
-  "SBSmc2",   "4b",        TRUE,           70,           120,          124,      105,           596,           125,
-  "SBPSmk",   "4b",        FALSE,          70,           120,          NA,       NA,            NA,            100,  # placeholder for 50km buffer
-  "SBSmk1",   "4b",        FALSE,          70,           120,          NA,       NA,            NA,            125,  # placeholder for 50km buffer
-  "ICHmc1",   "6a",        TRUE,           120,          NA,           NA,       NA,            NA,            200,
-  "ICHmc2",   "6a",        TRUE,           120,          NA,           NA,       NA,            NA,            200,
-  "ESSFmc",   "6b",        TRUE,           120,          250,          166,      NA,            NA,            200,
-  "ESSFmcw",  "6b",        TRUE,           120,          250,          NA,       NA,            NA,            NA,
-  "ESSFxv1",  "6b",        FALSE,          120,          250,          NA,       NA,            NA,            200,  # placeholder for 50km buffer
-  "ESSFxvp",  "6b",        FALSE,          120,          250,          NA,       NA,            NA,            NA,   # placeholder for 50km buffer
-  "BWBSdk",   "7",         FALSE,          250,          500,          NA,       NA,            NA,            100,  # placeholder for 50km buffer
-  "ESSFmv1",  "7",         TRUE,           250,          500,          NA,       NA,            NA,            200,
-  "ESSFmv3",  "7",         TRUE,           250,          500,          NA,       NA,            NA,            200,
-  "SBSwk3",   "7",         TRUE,           250,          500,          NA,       114,           613,           125,
-  "SBSwk3a",  "7",         FALSE,          250,          500,          NA,       114,           613,           125,  # placeholder for 50km buffer
-  "CWHds2",   "7",         FALSE,          250,          500,          NA,       NA,            NA,            200,  # placeholder for 50km buffer
-  "MHmm1",    "8",         FALSE,          500,          NA,           NA,       NA,            NA,            350,  # placeholder for 50km buffer
-  "MHmm2",    "8",         TRUE,           500,          NA,           NA,       NA,            NA,            350,
-  "MHmmp",    "8",         TRUE,           500,          NA,           NA,       NA,            NA,            NA,
-  "CWHms2",   "8",         FALSE,          500,          NA,           NA,       NA,            NA,            200,  # placeholder for 50km buffer
-  "CWHws1",   "8",         TRUE,           500,          NA,           NA,       NA,            NA,            200,
-  "CWHws2",   "8",         TRUE,           500,          NA,           NA,       NA,            NA,            200,
-  "CWHvm1",   "8",         FALSE,          500,          NA,           NA,       NA,            NA,            250,  # placeholder for 50km buffer
-  "CWHvm2",   "8",         FALSE,          500,          NA,           NA,       NA,            NA,            250,  # placeholder for 50km buffer
-  "ESSFmk",   "8",         TRUE,           500,          NA,           237,      NA,            NA,            200,
-  "ESSFwv",   "8",         TRUE,           500,          NA,           220,      NA,            NA,            350,
-  "ESSFmkw",  "8",         TRUE,           500,          NA,           NA,       NA,            NA,            NA,
-  "ESSFwvw",  "8",         TRUE,           500,          NA,           NA,       NA,            NA,            NA,
-  "ESSFmw",   "8",         FALSE,          500,          NA,           NA,       NA,            NA,            200,  # placeholder for 50km buffer
-  "BAFAun",   "8",         TRUE,           500,          NA,           NA,       NA,            NA,            NA,
-  "BAFAunp",  "8",         TRUE,           500,          NA,           NA,       NA,            NA,            NA,
-  "CMAun",    "8",         TRUE,           500,          NA,           NA,       NA,            NA,            NA,
-  "CMAunp",   "8",         TRUE,           500,          NA,           NA,       NA,            NA,            NA,
-  "ESSFmcp",  "8",         TRUE,           500,          NA,           NA,       NA,            NA,            NA,
-  "ESSFmkp",  "8",         TRUE,           500,          NA,           NA,       NA,            NA,            NA,
-  "ESSFmvp",  "8",         TRUE,           500,          NA,           NA,       NA,            NA,            NA,
-  "ESSFwvp",  "8",         TRUE,           500,          NA,           NA,       NA,            NA,            NA
+  ~MAP_LABEL, ~HNFR_table, ~Young,           ~Mid,     ~Mature,   ~Old,  ~NDT, ~Notes,                                       
+  "SBPSmc",   "4a",  "<40",            "40-100", "100-140", ">140", "NDT3", NA,                                            
+  "SBSdk",    "4a",  "<40",            "40-100", "100-140", ">140", "NDT3", NA,                                            
+  "SBSdw3",   "4a",  "<40",            "40-100", "100-140", ">140", "NDT3", NA,                                            
+  "SBSdw2",   "4a",  "<40",            "40-100", "100-140", ">140", "NDT3", NA,                                            
+  "SBPSxc",   "4a",  "<40",            "40-100", "100-140", ">140", "NDT3", NA,                                            
+  "SBPSdc",   "4a",  "<40",            "40-100", "100-140", ">140", "NDT3", NA,                                            
+  "MSxv",     "4a",  "<40",            "40-100", "100-140", ">140", "NDT3", NA,                                            
+  "SBSmc2",   "4b",  "<40",            "40-100", "100-140", ">140", "NDT3", NA,                                            
+  "SBSmc3",   "4b",  "<40",            "40-100", "100-140", ">140", "NDT3", NA,                                            
+  "SBPSmk",   "4b",  "<40",            "40-100", "100-140", ">140", "NDT3", NA,                                            
+  "SBSmk1",   "4b",  "<40",            "40-100", "100-140", ">140", "NDT3", NA,                                            
+  "ICHmc1",   "6a",  "<40",            "40-100", "100-250", ">250", "NDT2", NA,                                            
+  "ICHmc2",   "6a",  "<40",            "40-100", "100-250", ">250", "NDT2", NA,                                            
+  "ESSFmc",   "6b",  "<40",            "40-120", "120-250", ">250", "NDT2", NA,                                            
+  "ESSFmcw",  "6b",  "<40",            "40-120", "120-250", ">250", "NDT2", "converted to ESSFmc value and updated NDT",   
+  "ESSFxv1",  "6b",  "<40",            "40-120", "120-250", ">250", NA,     NA,                                            
+  "ESSFxvp",  "6b",  "Not calculated", NA,       NA,        NA,     "NDT5", "updated to Not calculated",          
+  "ESSFmv1",  "7",   "<40",            "40-120", "120-250", ">250", "NDT2", NA,                                            
+  "ESSFmv3",  "7",   "<40",            "40-120", "120-250", ">250", "NDT2", NA,                                            
+  "SBSwk3",   "7",   "<40",            "40-100", "100-140", ">140", "NDT3", NA,                                            
+  "SBSwk3a",  "7",   "<40",            "40-100", "100-140", ">140", "NDT3", NA,                                            
+  "BWBSdk",   "7",   "<40",            "40-100", "100-140", ">140", "NDT3", NA,                                            
+  "CWHds2",   "6b",  "<40",            "40-100", "100-140", ">140", "NDT2", NA,                                            
+  "ESSFmk",   "8",   "<40",            "40-120", "120-250", ">250", "NDT2", NA,                                            
+  "ESSFmkw",  "8",   "<40",            "40-120", "120-250", ">250", "NDT2", "updated to ESSF mk values",                   
+  "ESSFwv",   "8",   "<40",            "40-120", "120-250", ">250", "NDT1", NA,                                            
+  "ESSFwvw",  "8",   "<40",            "40-120", "120-250", ">250", NA,     NA,                                            
+  "ESSFmw",   "8",   "<40",            "40-120", "120-250", ">250", "NDT2", NA,                                            
+  "CWHws1",   "8",   "<40",            "40-80",  "80-250",  ">250", "NDT2", NA,                                            
+  "CWHws2",   "8",   "<40",            "40-80",  "80-250",  ">250", "NDT2", NA,                                            
+  "MHmm1",    "8",   "<40",            "40-80",  "80-250",  ">250", "NDT1", "differs from biodiversity guidebook",         
+  "MHmm2",    "8",   "<40",            "40-80",  "80-250",  ">250", "NDT1", "differs from biodiversity guidebook",         
+  "CWHms2",   "8",   "<40",            "40-80",  "80-250",  ">250", "NDT2", NA,                                            
+  "CWHvm1",   "8",   "<40",            "40-80",  "80-250",  ">250", "NDT1", NA,                                            
+  "CWHvm2",   "8",   "<40",            "40-80",  "80-250",  ">250", "NDT1", NA,                                            
+  "MHmmp",    "8",   "Not calculated", NA,       NA,        NA,     "NDT5", NA,                                            
+  "BAFAun",   "8",   "Not calculated", NA,       NA,        NA,     NA,     NA,                                            
+  "BAFAunp",  "8",   "Not calculated", NA,       NA,        NA,     NA,     NA,                                            
+  "CMAun",    "8",   "Not calculated", NA,       NA,        NA,     NA,     NA,                                            
+  "CMAunp",   "8",   "Not calculated", NA,       NA,        NA,     NA,     NA,                                           
+  "ESSFmcp",  "8",   "Not calculated", NA,       NA,        NA,     "NDT5", NA,                                            
+  "ESSFmkp",  "8",   "Not calculated", NA,       NA,        NA,     "NDT5", NA,                                            
+  "ESSFmvp",  "8",   "Not calculated", NA,       NA,        NA,     "NDT5", NA,                                           
+  "ESSFwvp",  "8",   "Not calculated", NA,       NA,        NA,     "NDT5", NA                                        
 )
 
+fire_regime_bec <- bec_key |>
+  mutate(subzone = sub("[0-9].*$", "", MAP_LABEL)) |> 
+  mutate(
+    early_mid  = as.numeric(str_extract(Young, "\\d+")),   # "<40"     -> 40
+    mid_mature = as.numeric(str_extract(Mid,   "\\d+$")),  # "40-100"  -> 100
+    mature_old = as.numeric(str_extract(Old,   "\\d+"))  # ">140"    -> 140
+  ) |>
+  select(-Notes)
 
-head(bec_key)
+# # check all subzones have equal age groupings # looking for n_seq = 1
+# age_check <- fire_regime_bec |>
+#   group_by(subzone) |>
+#   summarise(
+#     n_labels    = n(),
+#     n_sequences = n_distinct(early_mid, mid_mature, mature_old),
+#     labels      = paste(MAP_LABEL, collapse = ", "),
+#     .groups = "drop"
+#   
+write.csv(fire_regime_bec, fs::path(dataOutDir, "bumo50k_bec_age_class.csv"))
+
+
+############################################################################
+# Set up table with the values to test, this can also be input from a table 
+
+fire_interval_key <- tribble(
+  ~MAP_LABEL, ~HNFR_table, ~fr_bumo_min, ~fr_bumo_max, ~fr_stev, ~fr_daust_min, ~fr_daust_max, ~fr_prov_guide,
+  "SBPSmc",   "4a",        35,           70,           91,       NA,            NA,            100,
+  "SBSdk",    "4a",        35,           70,           92,       63,            307,           125,
+  "SBSdw3",   "4a",        35,           70,           NA,       NA,            NA,            125,
+  "SBSdw2",   "4a",        35,           70,           NA,       NA,            NA,            125,  
+  "SBPSxc",   "4a",        35,           70,           NA,       NA,            NA,            100,  
+  "SBPSdc",   "4a",        35,           70,           NA,       NA,            NA,            100,  
+  "MSxv",     "4a",        35,           70,           NA,       NA,            NA,            150,  
+  "SBSmc2",   "4b",        70,           120,          124,      105,           596,           125,
+  "SBPSmk",   "4b",        70,           120,          NA,       NA,            NA,            100,  
+  "SBSmk1",   "4b",        70,           120,          NA,       NA,            NA,            125,  
+  "ICHmc1",   "6a",        120,          NA,           NA,       NA,            NA,            200,
+  "ICHmc2",   "6a",        120,          NA,           NA,       NA,            NA,            200,
+  "ESSFmc",   "6b",        120,          250,          166,      NA,            NA,            200,
+  "ESSFmcw",  "6b",        120,          250,          NA,       NA,            NA,            NA,
+  "ESSFxv1",  "6b",        120,          250,          NA,       NA,            NA,            200,  
+  "ESSFxvp",  "6b",        120,          250,          NA,       NA,            NA,            NA,   
+  "BWBSdk",   "7",         250,          500,          NA,       NA,            NA,            100, 
+  "ESSFmv1",  "7",         250,          500,          NA,       NA,            NA,            200,
+  "ESSFmv3",  "7",         250,          500,          NA,       NA,            NA,            200,
+  "SBSwk3",   "7",         250,          500,          NA,       114,           613,           125,
+  "SBSwk3a",  "7",         250,          500,          NA,       114,           613,           125,  
+  "CWHds2",   "7",         250,          500,          NA,       NA,            NA,            200,  
+  "MHmm1",    "8",         500,          NA,           NA,       NA,            NA,            350,  
+  "MHmm2",    "8",         500,          NA,           NA,       NA,            NA,            350,
+  "MHmmp",    "8",         500,          NA,           NA,       NA,            NA,            NA,
+  "CWHms2",   "8",         500,          NA,           NA,       NA,            NA,            200,  
+  "CWHws1",   "8",         500,          NA,           NA,       NA,            NA,            200,
+  "CWHws2",   "8",         500,          NA,           NA,       NA,            NA,            200,
+  "CWHvm1",   "8",         500,          NA,           NA,       NA,            NA,            250,  
+  "CWHvm2",   "8",         500,          NA,           NA,       NA,            NA,            250,  
+  "ESSFmk",   "8",         500,          NA,           237,      NA,            NA,            200,
+  "ESSFwv",   "8",         500,          NA,           220,      NA,            NA,            350,
+  "ESSFmkw",  "8",         500,          NA,           NA,       NA,            NA,            NA,
+  "ESSFwvw",  "8",         500,          NA,           NA,       NA,            NA,            NA,
+  "ESSFmw",   "8",         500,          NA,           NA,       NA,            NA,            200,  
+  "BAFAun",   "8",         500,          NA,           NA,       NA,            NA,            NA,
+  "BAFAunp",  "8",         500,          NA,           NA,       NA,            NA,            NA,
+  "CMAun",    "8",         500,          NA,           NA,       NA,            NA,            NA,
+  "CMAunp",   "8",         500,          NA,           NA,       NA,            NA,            NA,
+  "ESSFmcp",  "8",         500,          NA,           NA,       NA,            NA,            NA,
+  "ESSFmkp",  "8",         500,          NA,           NA,       NA,            NA,            NA,
+  "ESSFmvp",  "8",         500,          NA,           NA,       NA,            NA,            NA,
+  "ESSFwvp",  "8",         500,          NA,           NA,       NA,            NA,            NA
+) |> 
+  mutate(subzone = sub("[0-9].*$", "", MAP_LABEL)) 
+
+head(fire_interval_key)
 head(fire_regime_bec)
 
-# add and area column also 
-bec_long <- bec_key |>
-  pivot_longer(
-    cols      = starts_with("fr_"),
-    names_to  = "fr_source",
-    values_to = "fri"
-  )
 
-# run through the types BuMO, stev, daust, prov_guide
-# test with the bumo type first 
+# Run BuMo estimates 
 
+fire_run <- fire_interval_key |> 
+  group_by(subzone) |> 
+  mutate(lci = fr_bumo_min, 
+         upi = fr_bumo_max) |> 
+  rowwise() |> 
+  mutate(fmedian = median(c(fr_bumo_min,fr_bumo_max), na.rm = T))|> 
+ select(subzone, lci,upi,fmedian)
+
+# # add and area column also 
+fire_run_long <- fire_run |>
+   pivot_longer(
+     cols      = -subzone,
+     names_to  = "type",
+     values_to = "time"
+   )
 
 
 # 3. Join to the zones, add the c values, and run the function
 results <- fire_regime_bec |>
   filter(!is.na(early_mid)) |>
-  select(MAP_LABEL, HNFR, early_mid, mid_mature, mature_old) |>
-  inner_join(bec_long, by = "MAP_LABEL", relationship = "many-to-many") |>
+  select(subzone, HNFR_table, early_mid, mid_mature, mature_old) |>
+  inner_join(fire_run_long, by = "subzone", relationship = "many-to-many") |>
   mutate(
-    c = 0.1,
-    age_class_props(early_mid, mid_mature, mature_old, fri, c)
-  )|> 
-  select(-HNFR_table, -internal_aoi) |> 
-  mutate(fr_type = stringr::str_extract(fr_source, "(?<=^fr_)[^_]+"))
+    c = 1.0,
+    age_class_props(early_mid, mid_mature, mature_old, time, c)
+  ) 
 
+#####################################################################
+## Summarise of findings based on 1.0 c value
+#####################################################################
 
+subzone_area <- bdf |>
+  ungroup() |>                               
+  select(
+    subzone    = subzone,
+    HNFR_table = HNFR,
+    area_ha    = becfr_area_ha
+  ) |>
+  mutate(area_ha = as.numeric(area_ha)) |>
+  group_by(subzone, HNFR_table) |>
+  summarise(area_ha = sum(area_ha), .groups = "drop")
 
-## Add the area (deciden on how to calculate this - based on Don conversation
-## calculate the areas weighted version for each fire regime. 
+# define age levels
+age_levels <- c("Young", "Mid", "Mature", "Old")
+age_cols   <- c(Young = "#C7E9C0", Mid = "#74C476", Mature = "#238B45", Old = "#00441B")
+hnfr_lab   <- function(x) paste("HNFR", x)
 
-library(dplyr)
-library(tidyr)
-library(ggplot2)
-
-age_lvls <- c("Young", "Mid", "Mature", "Old")
-src_cols <- c(bumo = "#0072B2", stev = "#E69F00", daust = "#009E73", prov = "#CC79A7")
-
+# One row per subzone x type x age class
 res_long <- results |>
-  filter(!is.na(fri), !is.na(Young)) |>                 # drop missing FRI and High Elevation rows
-  pivot_longer(Young:Old, names_to = "age_class", values_to = "prop") |>
-  mutate(age_class = factor(age_class, levels = age_lvls))
+  distinct() |>
+  pivot_longer(all_of(age_levels), names_to = "age_class", values_to = "prop") |>
+  mutate(age_class = factor(age_class, levels = age_levels))
+
+# Per-subzone lci / median / upi values
+res_summary <- res_long |>
+  group_by(subzone, HNFR_table, age_class) |>
+  summarise(
+    lci    = median(prop[type == "lci"]),
+    median = median(prop[type == "fmedian"]),
+    upi    = median(prop[type == "upi"]),
+    .groups = "drop"
+  ) |>
+  mutate(subzone = factor(subzone, levels = rev(sort(unique(subzone)))))   # alphabetical, top to bottom
+
+# Area-weighted HNFR summary: weight each subzone by its area within each
+# fire-interval scenario, then spread lci / median / upi into columns
+hnfr_summary <- res_long |>
+  inner_join(subzone_area, by = c("subzone", "HNFR_table")) |>
+  group_by(HNFR_table, type, age_class) |>
+  summarise(prop = weighted.mean(prop, w = area_ha), .groups = "drop") |>
+  pivot_wider(names_from = type, values_from = prop) |>
+  rename(median = fmedian)
+
+# ---- Shared theme ---------------------------------------------------------
+theme_seral <- theme_minimal(base_size = 11) +
+  theme(
+    panel.grid.minor = element_blank(),
+    strip.text       = element_text(face = "bold"),
+    plot.title       = element_text(face = "bold")
+  )
+
+# ---- Plot 1: lci-upi range by subzone, faceted by age class -------------------
+p_range <- ggplot(res_summary, aes(x = median, y = subzone, colour = HNFR_table)) +
+  geom_linerange(aes(xmin = lci, xmax = upi), linewidth = 3, alpha = 0.35) +
+  geom_point(size = 2) +
+  facet_grid(HNFR_table ~ age_class, scales = "free_y", space = "free_y",
+             labeller = labeller(HNFR_table = hnfr_lab)) +
+  scale_x_continuous(labels = percent, limits = c(0, NA)) +
+  scale_colour_brewer(palette = "Dark2", guide = "none") +
+  labs(
+    title    = "Predicted proportion of each age class by subzone",
+    subtitle = "Point = median fire return interval; bar = lci to upi",
+    x = "Proportion of landscape", y = NULL
+  ) +
+  theme_seral +
+  theme(
+    panel.grid.major.y = element_blank(),
+    strip.text.y       = element_text(angle = 0),
+    panel.spacing      = unit(0.8, "lines")
+  )
+
+# ---- Plot 2: stacked median composition by subzone -------------------------
+p_stack <- ggplot(res_summary, aes(x = median, y = subzone, fill = age_class)) +
+  geom_col(width = 0.75, position = position_stack(reverse = TRUE)) +
+  facet_grid(HNFR_table ~ ., scales = "free_y", space = "free_y",
+             labeller = labeller(HNFR_table = hnfr_lab)) +
+  scale_fill_manual(values = age_cols, name = "Age class") +
+  scale_x_continuous(labels = percent, expand = c(0, 0)) +
+  labs(
+    title    = "Median predicted age-class composition",
+    subtitle = "At the median fire return interval",
+    x = "Proportion of landscape", y = NULL
+  ) +
+  theme_seral +
+  theme(
+    legend.position    = "top",
+    panel.grid.major.y = element_blank(),
+    strip.text.y       = element_text(angle = 0)
+  )
+
+# ---- Plot 3: area-weighted summary by HNFR ---------------------------------
+p_hnfr <- ggplot(hnfr_summary, aes(x = age_class, y = median, fill = age_class)) +
+  geom_col(width = 0.7) +
+  geom_errorbar(aes(ymin = lci, ymax = upi), width = 0.2, linewidth = 0.6) +
+  geom_text(aes(label = percent(median, accuracy = 1), y = pmax(lci, upi)),
+            vjust = -0.6, size = 3) +
+  facet_wrap(~ HNFR_table, nrow = 2, labeller = labeller(HNFR_table = hnfr_lab)) +
+  scale_fill_manual(values = age_cols, guide = "none") +
+  scale_y_continuous(labels = percent, expand = expansion(mult = c(0, 0.12))) +
+  labs(
+    title    = "Predicted age-class distribution by fire regime (HNFR)",
+    subtitle = "Weighted by subzone area. Bar = median; whiskers = lci to upi",
+    x = NULL, y = "Proportion of HNFR area"
+  ) +
+  theme_seral +
+  theme(panel.grid.major.x = element_blank())
+
+# ---- Show and save --------------------------------------------------------
+plots <- list(
+  age_class_range_by_subzone = list(plot = p_range, width = 11, height = 10),
+  age_class_median_stack     = list(plot = p_stack, width = 8,  height = 10),
+  age_class_by_hnfr_weighted = list(plot = p_hnfr,  width = 9,  height = 6)
+)
+
+walk(plots, ~ print(.x$plot))
+
+iwalk(plots, ~ ggsave(
+  filename = paste0(.y, ".png"),
+  plot     = .x$plot,
+  width    = .x$width,
+  height   = .x$height,
+  dpi      = 300,
+  bg       = "white"
+))
 
 
-#Plot 1: age-class proportions by zone and FRI source. Each point is the mean across all variants and values from that source, and the line runs from the minimum to the maximum.
 
-zone_src_sum <- res_long |>
-  group_by(HNFR, fr_type, age_class) |>
-  summarise(mean = mean(prop), min = min(prop), max = max(prop), n = n(), .groups = "drop")
+#####################################################################
+## Sensitivity analysis: Weibull shape parameter (c)
+#####################################################################
+# Re-runs the survivorship model for c = 0.1 to 2 using the same age breaks
+# (fire_regime_bec) and fire cycles (fire_run_long) as the baseline above
 
-ggplot(zone_src_sum, aes(x = age_class, y = mean, colour = fr_type)) +
-  geom_pointrange(aes(ymin = min, ymax = max), position = position_dodge(width = 0.6)) +
-  facet_wrap(~ HNFR, labeller = labeller(HNFR = function(x) paste("Zone", x))) +
-  scale_y_continuous(labels = scales::percent) +
-  scale_colour_manual(values = src_cols) +
-  labs(x = NULL, y = "Proportion of area", colour = "FRI source",
-       title = "Modelled age-class proportions by zone and FRI source",
-       subtitle = "Point = mean; line = min to max across variants") +
-  theme_minimal() +
-  theme(legend.position = "bottom")
+c_grid   <- seq(0.1, 2, by = 0.1)   # shape values to test
+c_ref    <- 1                       # baseline used above (c = 1 = negative exponential)
+c_report <- c(0.1, 0.5, 1, 1.5, 2)  # values for the summary table
+
+# Line-friendly palette (the pale Young colour above is hard to see as a line)
+age_cols_line <- c(Young = "#A6D854", Mid = "#4DAC26", Mature = "#1B7837", Old = "#00441B")
+
+ref_line <- geom_vline(xintercept = c_ref, linetype = "dashed", colour = "grey50")
+
+# ---- Inputs: one row per subzone x fire-cycle type -----------------------
+sens_inputs <- fire_regime_bec |>
+  filter(!is.na(early_mid)) |>
+  distinct(subzone, HNFR_table, early_mid, mid_mature, mature_old) |>
+  inner_join(
+    fire_run_long |> ungroup() |> distinct(),
+    by = "subzone", relationship = "many-to-many"
+  )
+
+# ---- Run the model across all c values ------------------------------------
+sens_results <- expand_grid(sens_inputs, c = c_grid) |>
+  mutate(age_class_props(early_mid, mid_mature, mature_old, time, c))
+
+sens_long <- sens_results |>
+  pivot_longer(all_of(age_levels), names_to = "age_class", values_to = "prop") |>
+  mutate(age_class = factor(age_class, levels = age_levels))
+
+# Per subzone: lci / median / upi at each c
+sens_subzone <- sens_long |>
+  select(subzone, HNFR_table, c, age_class, type, prop) |>
+  pivot_wider(names_from = type, values_from = prop, values_fn = mean) |>
+  rename(median = fmedian)
+
+# Per HNFR: area-weighted lci / median / upi at each c
+# (na.rm handles HNFRs with no upper fire cycle, e.g. 6a and 8)
+sens_hnfr <- sens_long |>
+  inner_join(subzone_area, by = c("subzone", "HNFR_table")) |>
+  group_by(HNFR_table, c, age_class, type) |>
+  summarise(prop = weighted.mean(prop, w = area_ha, na.rm = TRUE), .groups = "drop") |>
+  mutate(prop = if_else(is.nan(prop), NA_real_, prop)) |>
+  pivot_wider(names_from = type, values_from = prop) |>
+  rename(median = fmedian)
+
+# Summary table at selected c values (percent)
+sens_table <- sens_hnfr |>
+  filter(round(c, 2) %in% c_report) |>
+  mutate(across(all_of(c("lci", "median", "upi")), ~ round(.x * 100, 1))) |>
+  arrange(HNFR_table, c, age_class)
+
+#write.csv(sens_table, fs::path(dataOutDir, "bumo50k_sens_c_hnfr_summary.csv"), row.names = FALSE)
+
+# ---- Sens plot 1: all age classes vs c, by HNFR ------------------------------
+p_sens_lines <- ggplot(sens_hnfr, aes(x = c, colour = age_class, fill = age_class)) +
+  ref_line +
+  geom_ribbon(aes(ymin = pmin(lci, upi), ymax = pmax(lci, upi)),
+              alpha = 0.25, colour = NA, na.rm = TRUE) +
+  geom_line(aes(y = median), linewidth = 0.9) +
+  facet_wrap(~ HNFR_table, nrow = 2, labeller = labeller(HNFR_table = hnfr_lab)) +
+  scale_colour_manual(values = age_cols_line, name = "Age class") +
+  scale_fill_manual(values = age_cols_line, name = "Age class") +
+  scale_y_continuous(labels = percent, limits = c(0, 1)) +
+  labs(
+    title    = "Sensitivity of predicted age-class distribution to Weibull shape (c)",
+    subtitle = "Area-weighted by subzone. Line = median fire cycle; band = lci to upi; dashed = baseline (c = 1)",
+    x = "Weibull shape parameter (c)", y = "Proportion of HNFR area"
+  ) +
+  theme_seral +
+  theme(legend.position = "top")
 
 
 
+##################################################
+med = 65
+dif <- -2.56 + 0.1834 * med
+lci <- med - dif
+uci <- med + dif
 
-######################################################
-# review the varaibility across the data input types
-
-
-fri_inputs <- results |>
-  filter(!is.na(fri)) |>
-  distinct(MAP_LABEL, HNFR, fr_type, fri)
-
-ggplot(fri_inputs, aes(x = fri, y = MAP_LABEL, colour = fr_type)) +
-  geom_line(aes(group = interaction(MAP_LABEL, fr_type)),
-            position = position_dodge(width = 0.5), linewidth = 1) +
-  geom_point(position = position_dodge(width = 0.5), size = 2) +
-  facet_grid(HNFR ~ ., scales = "free_y", space = "free_y") +
-  scale_colour_manual(values = src_cols) +
-  labs(x = "Fire return interval, b (years)", y = NULL, colour = "FRI source",
-       title = "FRI inputs by BEC variant") +
-  theme_minimal() +
-  theme(legend.position = "bottom", strip.text.y = element_text(angle = 0))
-
-# plot 3
-var_src <- res_long |>
-  group_by(HNFR, MAP_LABEL, fr_type, age_class) |>
-  summarise(prop = mean(prop), .groups = "drop")
-
-ggplot(var_src, aes(x = MAP_LABEL, y = prop, fill = age_class)) +
-  geom_col(width = 0.8) +
-  facet_grid(fr_type ~ HNFR, scales = "free_x", space = "free_x") +
-  scale_y_continuous(labels = scales::percent) +
-  scale_fill_viridis_d(end = 0.7) +
-  labs(x = NULL, y = "Proportion of area", fill = "Age class",
-       title = "Age-class composition by variant and FRI source") +
-  theme_minimal() +
-  theme(axis.text.x = element_text(angle = 90, hjust = 1, vjust = 0.5),
-        legend.position = "bottom")
-
-
-###############################################################
-
-#calculate the median, safe low and safe high values then 1.5 x below and 1.5x above.
-# Cap at 0 and 100%
-
-
-
-
-
-
+lci; uci; med
+med
