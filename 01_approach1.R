@@ -304,6 +304,11 @@ safe_limits <- results |>
 safe_limits_pc <- safe_limits |>
   mutate(across(safe_min:safe_max, ~ round(.x * 100, 1)))
 
+# estimate the SD based on the safe high - safe low / 2.56
+safe_limits_pc <- safe_limits_pc |> 
+  mutate(stdev = (upper - lower)/2.56)
+
+
 write.csv(safe_limits_pc, fs::path(dataOutDir, "bumo50k_subzone_approach1_estimates.csv"), row.names = FALSE)
 
 
