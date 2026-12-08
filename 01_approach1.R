@@ -2,11 +2,7 @@
 
 # estimate the fire cycles from published estimates. 
 # convert the long term fire cycles to expected seral amounts based on survivorship model 
-# estimate range of confidence
-
-
-# sensitivity analysis with varying value of c 
-
+# estimate range of confidence + SD and max and min values 
 
 # set up libraries
 library(sf)
@@ -48,14 +44,11 @@ becfr <-st_read(fs::path(spatialOutDir, "BEC_hnfr_BuMo_forest_mask.gpkg"))
 #   theme(legend.position = "none")
 # 
 # 
-# most of the FALSE flagged bec zones are very small in size -
-# TODO: decided how to deal with these - for now they will be dropped and % area values based on only confirmed bec options 
-
-
 
 
 # Create a central table with the base line areas and values per HNFR
 # this includes excluding areas where unmatched BEC zones (ie small areas removed by threshold filter)
+# will be an overestimation of area
 
 bdf <- becfr |> 
   st_drop_geometry() |> 
@@ -124,7 +117,7 @@ bec_key <- tribble(
   "ESSFmc",   "6b",  "<40",            "40-120", "120-250", ">250", "NDT2", NA,                                            
   "ESSFmcw",  "6b",  "<40",            "40-120", "120-250", ">250", "NDT2", "converted to ESSFmc value and updated NDT",   
   "ESSFxv1",  "6b",  "<40",            "40-120", "120-250", ">250", NA,     NA,                                            
-  "ESSFxvp",  "6b",  "Not calculated", NA,       NA,        NA,     "NDT5", "updated to Not calculated",          
+  "ESSFxvp",  "6b",  "Not calculated",       NA,       NA,      NA, "NDT5", "updated to Not calculated",          
   "ESSFmv1",  "7",   "<40",            "40-120", "120-250", ">250", "NDT2", NA,                                            
   "ESSFmv3",  "7",   "<40",            "40-120", "120-250", ">250", "NDT2", NA,                                            
   "SBSwk3",   "7",   "<40",            "40-100", "100-140", ">140", "NDT3", NA,                                            
@@ -226,8 +219,10 @@ fire_interval_key <- tribble(
 ) |> 
   mutate(subzone = sub("[0-9].*$", "", MAP_LABEL)) 
 
-head(fire_interval_key)
-head(fire_regime_bec)
+write.csv(fire_interval_key, fs::path(dataOutDir, "bumo50k_bec_fire_interval_key.csv"), row.names = F)
+
+#head(fire_interval_key)
+#head(fire_regime_bec)
 
 # Run BuMo estimates 
 fire_run <- fire_interval_key |> 
@@ -236,7 +231,8 @@ fire_run <- fire_interval_key |>
          upi = fr_bumo_max) |> 
   rowwise() |> 
   mutate(fmedian = median(c(fr_bumo_min,fr_bumo_max), na.rm = T))|> 
- select(subzone, lci,upi,fmedian) 
+ select(subzone, lci,upi,fmedian) |> 
+  distinct()
 
 # add estimates for SE if missing using formular in Andison 
 # applied the formular  = dif <- -2.56 + 0.1834 * median value, # with upper and lower 
@@ -249,7 +245,7 @@ fire_run <- fire_run |>
          fuci = ifelse(is.na(dif), upi, fmedian + dif)) |> 
   select(-"lci", -"upi", -"dif" )
 
-
+#write.csv(fire_run, dataOutDir, "bumo50k_bec_fire_regimes.csv")
 
 #############################
 # convert to format for running function
@@ -263,7 +259,7 @@ fire_run_long <- fire_run |>
 
 # 3. Join to the zones, add the c values, and run the function
 results <- fire_regime_bec |>
-  filter(!is.na(early_mid)) |>
+  filter(!is.na(early_mid)) |> # drop not calculated types
   select(subzone, HNFR_table, early_mid, mid_mature, mature_old) |>
   inner_join(fire_run_long, by = "subzone", relationship = "many-to-many") |>
   mutate(
@@ -274,11 +270,15 @@ results <- fire_regime_bec |>
 
 # ---- Safe high / low limits per subzone and age class ----------------------
 # Extends each confidence bound outward by 1.5 x its distance from the median:
-#   safe_max = upper + k * (upper - median)
-#   safe_min = lower - k * (median - lower)
-# e.g. median = 19, upper = 25 -> safe_max = 25 + 1.5 * (25 - 19) = 34
+#   estmax = upper + k * (upper - median)
+#   estmin = lower - k * (median - lower)
+# e.g. median = 19, upper = 25 -> estmax = 25 + 1.5 * (25 - 19) = 34
 # TODO: note not sure how to deal with with the max and min where values are reversed?
 # using max for the time being but might want to check? 
+
+# define age levels
+age_levels <- c("Young", "Mid", "Mature", "Old")
+age_cols   <- c(Young = "#C7E9C0", Mid = "#74C476", Mature = "#238B45", Old = "#00441B")
 
 k <- 1.5
 
@@ -293,16 +293,16 @@ safe_limits <- results |>
     # flci gives the HIGHER proportion. Take the actual upper/lower value.
     upper    = pmax(flci, fuci),
     lower    = pmin(flci, fuci),
-    safe_max = pmin(upper + k * (upper - fmedian), 1),   # cap at 100%
-    safe_min = pmax(lower - k * (fmedian - lower), 0)    # floor at 0%
+    estmax = pmin(upper + k * (upper - fmedian), 1),   # cap at 100%
+    estmin = pmax(lower - k * (fmedian - lower), 0)    # floor at 0%
   ) |>
   select(subzone, HNFR_table, age_class,
-         safe_min, lower, median = fmedian, upper, safe_max) |>
+         estmin, lower, median = fmedian, upper, estmax) |>
   arrange(HNFR_table, subzone, age_class)
 
 # Percent version for reporting
 safe_limits_pc <- safe_limits |>
-  mutate(across(safe_min:safe_max, ~ round(.x * 100, 1)))
+  mutate(across(estmin:estmax, ~ round(.x * 100, 1)))
 
 # estimate the SD based on the safe high - safe low / 2.56
 safe_limits_pc <- safe_limits_pc |> 
@@ -333,32 +333,14 @@ age_levels <- c("Young", "Mid", "Mature", "Old")
 age_cols   <- c(Young = "#C7E9C0", Mid = "#74C476", Mature = "#238B45", Old = "#00441B")
 hnfr_lab   <- function(x) paste("HNFR", x)
 
-
-# One row per subzone x type x age class
-res_long <- results |>
-  distinct() |>
-  pivot_longer(all_of(age_levels), names_to = "age_class", values_to = "prop") |>
-  mutate(age_class = factor(age_class, levels = age_levels))
-
-# Per-subzone lci / median / upi values
-res_summary <- res_long |>
-  group_by(subzone, HNFR_table, age_class) |>
-  summarise(
-    lci    = median(prop[type == "flci"]),
-    median = median(prop[type == "fmedian"]),
-    upi    = median(prop[type == "fuci"]),
-    .groups = "drop"
-  ) |>
-  mutate(subzone = factor(subzone, levels = rev(sort(unique(subzone)))))   # alphabetical, top to bottom
-
 # Area-weighted HNFR summary: weight each subzone by its area within each
 # fire-interval scenario, then spread lci / median / upi into columns
-hnfr_summary <- res_long |>
+
+hnfr_summary <- safe_limits_pc |>
   inner_join(subzone_area, by = c("subzone", "HNFR_table")) |>
-  group_by(HNFR_table, type, age_class) |>
-  summarise(prop = weighted.mean(prop, w = area_ha), .groups = "drop") |>
-  pivot_wider(names_from = type, values_from = prop) |>
-  rename(median = fmedian)
+  group_by(HNFR_table, age_class) |>
+  summarise(prop = weighted.mean(median, w = area_ha), .groups = "drop") |>
+  pivot_wider(names_from = age_class, values_from = prop) 
 
 # ---- Shared theme ---------------------------------------------------------
 theme_seral <- theme_minimal(base_size = 11) +
@@ -369,12 +351,12 @@ theme_seral <- theme_minimal(base_size = 11) +
   )
 
 # ---- Plot 1: lci-upi range by subzone, faceted by age class -------------------
-p_range <- ggplot(res_summary, aes(x = median, y = subzone, colour = HNFR_table)) +
-  geom_linerange(aes(xmin = lci, xmax = upi), linewidth = 3, alpha = 0.35) +
+p_range <- ggplot(safe_limits_pc, aes(x = median, y = subzone, colour = HNFR_table)) +
+  geom_linerange(aes(xmin = lower, xmax = upper), linewidth = 3, alpha = 0.35) +
   geom_point(size = 2) +
   facet_grid(HNFR_table ~ age_class, scales = "free_y", space = "free_y",
              labeller = labeller(HNFR_table = hnfr_lab)) +
-  scale_x_continuous(labels = percent, limits = c(0, NA)) +
+  scale_x_continuous( limits = c(0, 100)) +
   scale_colour_brewer(palette = "Dark2", guide = "none") +
   labs(
     title    = "Predicted proportion of each age class by subzone",
@@ -389,12 +371,12 @@ p_range <- ggplot(res_summary, aes(x = median, y = subzone, colour = HNFR_table)
   )
 
 # ---- Plot 2: stacked median composition by subzone -------------------------
-p_stack <- ggplot(res_summary, aes(x = median, y = subzone, fill = age_class)) +
+p_stack <- ggplot(safe_limits_pc, aes(x = median, y = subzone, fill = age_class)) +
   geom_col(width = 0.75, position = position_stack(reverse = TRUE)) +
   facet_grid(HNFR_table ~ ., scales = "free_y", space = "free_y",
              labeller = labeller(HNFR_table = hnfr_lab)) +
   scale_fill_manual(values = age_cols, name = "Age class") +
-  scale_x_continuous(labels = percent, expand = c(0, 0)) +
+  scale_x_continuous( expand = c(0, 0)) +
   labs(
     title    = "Median predicted age-class composition",
     subtitle = "At the median fire return interval",
@@ -405,40 +387,20 @@ p_stack <- ggplot(res_summary, aes(x = median, y = subzone, fill = age_class)) +
     legend.position    = "top",
     panel.grid.major.y = element_blank(),
     strip.text.y       = element_text(angle = 0)
-  )
-
-# ---- Plot 3: area-weighted summary by HNFR ---------------------------------
-p_hnfr <- ggplot(hnfr_summary, aes(x = age_class, y = median, fill = age_class)) +
-  geom_col(width = 0.7) +
-  geom_errorbar(aes(ymin = flci, ymax = fuci), width = 0.2, linewidth = 0.6) +
-  geom_text(aes(label = percent(median, accuracy = 1), y = pmax(flci, fuci)),
-            vjust = -0.6, size = 3) +
-  facet_wrap(~ HNFR_table, nrow = 2, labeller = labeller(HNFR_table = hnfr_lab)) +
-  scale_fill_manual(values = age_cols, guide = "none") +
-  scale_y_continuous(labels = percent, expand = expansion(mult = c(0, 0.12))) +
-  labs(
-    title    = "Predicted age-class distribution by fire regime (HNFR)",
-    subtitle = "Weighted by subzone area. Bar = median; whiskers = lci to upi",
-    x = NULL, y = "Proportion of HNFR area"
-  ) +
-  theme_seral +
-  theme(panel.grid.major.x = element_blank())
-
-p_hnfr
-
+   )
 
 
 
 # Plots using full max and min extents
 
 # ---- Safe limits plots ----------------------------------------------------
-range_caption <- "Point = median; thick bar = lower to upper (fire cycle bounds); thin grey line = safe min to safe max (1.5 x)"
+range_caption <- "Point = median; thick bar = lower to upper (fire cycle bounds); thin grey line = est min to est max (1.5 x)"
 
 # ---- Plot 1: ranges by subzone, faceted by age class --------------------------
 p_safe_subzone <- safe_limits_pc |>
   mutate(subzone = factor(subzone, levels = rev(sort(unique(subzone))))) |>
   ggplot(aes(y = subzone)) +
-  geom_linerange(aes(xmin = safe_min, xmax = safe_max),
+  geom_linerange(aes(xmin = estmin, xmax = estmax),
                  linewidth = 0.9, colour = "grey65", na.rm = TRUE) +
   geom_linerange(aes(xmin = lower, xmax = upper, colour = age_class),
                  linewidth = 3.5, na.rm = TRUE) +
@@ -465,12 +427,12 @@ p_safe_subzone <- safe_limits_pc |>
 safe_hnfr <- safe_limits_pc |>
   inner_join(subzone_area, by = c("subzone", "HNFR_table")) |>
   group_by(HNFR_table, age_class) |>
-  summarise(across(safe_min:safe_max, ~ weighted.mean(.x, w = area_ha, na.rm = TRUE)),
+  summarise(across(estmin:estmax, ~ weighted.mean(.x, w = area_ha, na.rm = TRUE)),
             .groups = "drop") |>
-  mutate(across(safe_min:safe_max, ~ if_else(is.nan(.x), NA_real_, .x)))
+  mutate(across(estmin:estmax, ~ if_else(is.nan(.x), NA_real_, .x)))
 
 p_safe_hnfr <- ggplot(safe_hnfr, aes(x = age_class)) +
-  geom_linerange(aes(ymin = safe_min, ymax = safe_max),
+  geom_linerange(aes(ymin = estmin, ymax = estmax),
                  linewidth = 1, colour = "grey65", na.rm = TRUE) +
   geom_linerange(aes(ymin = lower, ymax = upper, colour = age_class),
                  linewidth = 6, na.rm = TRUE) +
@@ -479,7 +441,7 @@ p_safe_hnfr <- ggplot(safe_hnfr, aes(x = age_class)) +
   geom_text(aes(y = median, label = paste0(round(median), "%")),
             nudge_x = 0.32, size = 3, hjust = 0, na.rm = TRUE) +
   facet_wrap(~ HNFR_table, nrow = 2, labeller = labeller(HNFR_table = hnfr_lab)) +
-  scale_colour_manual(values = age_cols_line, guide = "none") +
+  scale_colour_manual(values = age_cols, guide = "none") +
   scale_y_continuous(labels = label_percent(scale = 1), limits = c(0, 100)) +
   labs(
     title    = "Predicted age-class ranges and safe limits by fire regime (HNFR)",
