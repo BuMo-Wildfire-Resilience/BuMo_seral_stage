@@ -162,6 +162,8 @@ hnfr_bec2 <- hnfr_bec2 |>
 
 st_write(hnfr_bec2, fs::path(spatialOutDir, "BEC_hnfr_BuMo_forest_mask.gpkg"), append = FALSE)
 
+
+
 # note the BEC zones that are classed as matched = FALSE = mapped as a zone that is not the same as fire zone 
 # these are likley the zones that are filtered out as too small. Potential need to drop these completely?
 
