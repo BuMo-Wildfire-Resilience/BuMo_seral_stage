@@ -596,7 +596,6 @@ p_hazard_tiles <- hazard_data |>
 
 ## Generate a plot for the 2025 map showing hazards: 
 
-### NOT YET TESTED. 
 ###################################################################################
 ## Map the habitat change hazard ratings
 ## Run after `comparison` and `habitat_hazard` are created
@@ -700,7 +699,7 @@ ratings_long <- hazard_plot |>
 
 p_map_ratings <- ggplot(ratings_long) +
   geom_sf(aes(fill = rating), colour = NA) +
-  geom_sf(data = aoi, fill = NA, colour = "black", linewidth = 0.3) +
+  geom_sf(data = aoi, fill = NA, colour = "black", linewidth = 0.1) +
   facet_wrap(~ indicator, nrow = 2) +
   scale_fill_manual(values = hazard_cols, drop = FALSE, name = "Rating") +
   labs(title = "Indicator and hazard ratings by BEC subzone") +
@@ -711,7 +710,7 @@ p_map_ratings <- ggplot(ratings_long) +
 
 # Map 3: departure of Young forest from the historic median (percentage points)
 p_map_young <- ggplot(hazard_plot) +
-  geom_sf(aes(fill = Young_deviation), colour = "grey40", linewidth = 0.1) +
+  geom_sf(aes(fill = Young_deviation), colour = "grey40", linewidth = 0.01) +
   geom_sf(data = aoi, fill = NA, colour = "black", linewidth = 0.4) +
   scale_fill_gradient2(low = "#2166AC", mid = "white", high = "#B2182B", midpoint = 0,
                        na.value = "grey85", name = "Young forest:\ncurrent - historic\n(% points)") +
