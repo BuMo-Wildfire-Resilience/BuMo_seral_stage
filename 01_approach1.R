@@ -82,7 +82,7 @@ write.csv(bdf, fs::path(dataOutDir, "bumo50k_forest_bec_hnfr_area_pc.csv"))
 # Proportion of a population in each age class under a Weibull distribution
 #   Y, M, O : age thresholds for Young/Mid, Mid/Mature, Mature/Old (Y < M < O)
 #   b       : fire cycle - input by tables
-#   c       : Weibull shape parameter - using 0.1 as start. 
+#   c       : Weibull shape parameter - using 1 as start. 
 
 age_class_props <- function(Y, M,O, b, c) {
   S <- function(x) exp(-(x / b)^c)   # Weibull survival function
