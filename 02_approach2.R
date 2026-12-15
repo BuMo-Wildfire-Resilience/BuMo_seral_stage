@@ -6,6 +6,12 @@
 # dates to roll back 
 # 2024 - (2024/25 - 2004)
 # 2010 - roll back to 1800 by 10 year increments
+# age groupings : 
+# historic pre 1919
+# current - phase 1 : 1919- 1932
+# current - phase 2: 1933 - 2003
+# current - phase 3 : 2004 - 2025
+
 
 
 # set up libraries
