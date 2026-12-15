@@ -1,6 +1,6 @@
 ---
 title: "Expected seral stage distribution from fire cycles"
-subtitle: "BuMo Wildfire Resilience: Approach 1 methods, results, sensitivity to the Weibull shape parameter, and comparison with current conditions (VRI 2025)"
+subtitle: "BuMo Wildfire Resilience: Approach 1 (published fire cycles), Approach 2 (local roll-back) and comparison with current conditions (VRI 2025)"
 author: "BuMo Wildfire Resilience project"
 date: today
 format:
@@ -29,10 +29,13 @@ library(purrr)
 library(ggplot2)
 library(scales)
 library(knitr)
+library(sf)
 
 # Data folders (shared with other BuMo repos)
 OutDir     <- "../BuMo_data_prep/out"
 dataOutDir <- file.path(OutDir, "data")
+spatialOutDir <- file.path(OutDir, "spatial")
+spatialDir    <- "../BuMo_data_prep/data/spatial"
 
 # Set to TRUE to write the summary tables to dataOutDir when rendering
 write_outputs <- FALSE
@@ -42,6 +45,20 @@ c_base   <- 1                        # Weibull shape used for the baseline resul
 k        <- 1.5                      # multiplier for estimated min / max limits
 sd_divisor <- 2.56                   # SD = (upper - lower) / 2.56, i.e. range = +/- 1.28 SD
 sd_ci    <- round((2 * pnorm(sd_divisor / 2) - 1) * 100)   # interval this implies (80%)
+
+# Approach 2 (local roll-back): same settings as 02_approach2.R
+a2_age_file <- "bumo_age_bec_2024_test.csv"   # area by age, written by 02_approach2.R
+stop_year   <- 1800                  # earliest snapshot to attempt
+step_yrs    <- 10                    # width of each age class and roll-back step (years)
+min_old_pct <- 5                     # stop when < 5% of the area is old enough to inform a step
+hist_from   <- 1800                  # historical period used for the mean disturbance rate
+hist_to     <- 2010
+trunc_age   <- 200                   # truncation age for the truncated fit
+ci_level    <- 0.80                  # confidence level for the fire cycle
+ci_version  <- "Truncated"           # which fit gives the lower / upper fire cycle
+b_method    <- "simple"              # "simple": b = 1,000 / % per decade; "ln": allows for reburns
+
+# Appendix A (sensitivity to c)
 c_grid   <- seq(0.1, 2, by = 0.1)    # shape values tested in the sensitivity analysis
 c_report <- c(0.1, 0.5, 1, 1.5, 2)
 c_lit    <- c(`Negative exponential (c = 1)` = 1, `Andison (c = 1.2)` = 1.2)
@@ -50,6 +67,8 @@ c_lit    <- c(`Negative exponential (c = 1)` = 1, `Andison (c = 1.2)` = 1.2)
 age_levels <- c("Young", "Mid", "Mature", "Old")
 age_cols   <- c(Young = "#A6D854", Mid = "#4DAC26", Mature = "#1B7837", Old = "#00441B")
 hnfr_lab   <- function(x) paste("HNFR", x)
+approach_cols <- c("Approach 1 (published fire cycles)"       = "#7570B3",
+                   "Approach 2 (local roll-back fire cycles)" = "#D95F02")
 
 theme_seral <- theme_minimal(base_size = 11) +
   theme(
@@ -67,22 +86,58 @@ lit_lines <- list(
 pct <- function(x) percent(x, accuracy = 0.1)
 ```
 
+::: {.callout-warning}
+## Draft: analysis is incomplete
+
+**Files needed**
+
+- [ ] Final 2024 natural age-class rasters from Eclipse for HNFR 4b, 7 and 8 (`age_2024_<HNFR>.tif`)
+- [ ] Final 2010 natural age-class rasters from Eclipse for all HNFRs (`age_2010_<HNFR>.tif`)
+
+**Analysis to do**
+
+- [ ] Rerun Approach 2 with the final 2024 layers for all HNFRs (@sec-approach2 currently uses a test file)
+- [ ] Run the roll-back from the 2010 layers to 1800, and use the 2024 layers for the most recent period (2004 onward)
+- [ ] Correct the overlapping age bins in the truncated fit (Approach 2)
+- [ ] Check the habitat change hazard map (@fig-hazard-map) once the ratings are final
+- [ ] Update the VRI 2025 comparison once the decisions below are made
+
+**Decisions and confirmations**
+
+- [ ] Confirm the BEC units, age class boundaries and BEC version
+- [ ] Confirm the fire cycle for CWHds2, which is listed in HNFR 6b but has the HNFR 7 range (250–500 years)
+- [ ] Decide how to set the range and SD where the median falls outside the lower-to-upper range (Mature forest in HNFR 6b)
+- [ ] Decide how to treat BEC polygons that do not match the mapped fire regime (currently dropped)
+- [ ] Decide how to treat stands older than 200 years in the truncated fit (currently "older than 200, exact age unknown")
+- [ ] Decide whether the VRI 2025 comparison should also use Approach 2 ranges
+:::
+
 # Purpose
 
-This document describes how expected proportions of Young, Mid, Mature and Old forest were estimated for each BEC subzone and Historic Natural Fire Regime (HNFR) in the BuMo study area. Published fire cycle estimates are converted to expected seral stage amounts with a Weibull survivorship model. A range is estimated from the lower and upper fire cycle bounds, along with estimated minimum and maximum limits, and used to estimate a standard deviation for each age class. A sensitivity section tests how the results depend on the Weibull shape parameter, *c*. The final section compares current forest age (VRI 2025) with these historic ranges and rates the habitat change hazard for each subzone, following the B.C. Forest Biodiversity Protocol (Province of B.C. 2020).
+This document describes how expected proportions of Young, Mid, Mature and Old forest were estimated for each BEC subzone and Historic Natural Fire Regime (HNFR) in the BuMo study area, and how current forest compares with them. Two approaches are used. Both convert a fire cycle to expected seral stage amounts with the same Weibull survivorship model, and they differ in where the fire cycle comes from.
 
-# Methods
+| | Approach 1 | Approach 2 |
+|---|---|---|
+| Source of the fire cycle | Published estimates and expert interpretation | Local disturbance rates from rolling back the natural age-class layer |
+| Lower and upper fire cycle | BuMo minimum and maximum, or the Andison relationship where only one value is available | `r ci_level * 100`% confidence interval from a negative exponential fit to the local ages |
+| Coverage | All HNFRs | HNFRs with a completed age layer (see @sec-approach2) |
+
+The document is ordered as follows:
+
+- @sec-methods describes the data and methods shared by both approaches.
+- @sec-approach1 and @sec-approach2 give the methods and results for each approach.
+- @sec-vri compares current forest age (VRI 2025) with the historic ranges and rates the habitat change hazard for each subzone, following the B.C. Forest Biodiversity Protocol (Province of B.C. 2020).
+- [Appendix A](#appendix-sensitivity) tests how the results depend on the Weibull shape parameter, *c*.
+
+# Data and shared methods {#sec-methods}
 
 ## Study area and BEC units
 
 BEC variants (MAP_LABEL) were intersected with HNFR polygons inside the BuMo forest mask (`BEC_hnfr_BuMo_forest_mask.gpkg`). Variants were grouped to subzone (for example, SBSdw2 and SBSdw3 become SBSdw). Polygons flagged as unmatched were dropped; these are mostly very small slivers created by the threshold filter. The area of each subzone was then summed within each HNFR and used to weight subzone results when summarising by HNFR.
 
-```{r}
-#| label: area-derivation
-#| eval: false
-#| code-fold: show
-#| code-summary: "How the area table was built (run in the approach 1 script)"
+*How the area table was built, for reference only (run in the approach 1 script):*
 
+```r
 bdf <- becfr |>
   st_drop_geometry() |>
   filter(matched == TRUE) |>
@@ -168,6 +223,111 @@ fire_regime_bec |>
 ```
 :::
 
+## Survivorship model
+
+The expected proportion of a landscape older than age *t* under a fire cycle *b* follows a Weibull survivorship function:
+
+$$
+S(t) = \exp\left[-\left(\frac{t}{b}\right)^{c}\right]
+$$
+
+where *c* is the Weibull shape parameter. With age class boundaries *Y* (Young/Mid), *M* (Mid/Mature) and *O* (Mature/Old), the expected proportion in each class is:
+
+$$
+\begin{aligned}
+\text{Young}  &= 1 - S(Y) \\
+\text{Mid}    &= S(Y) - S(M) \\
+\text{Mature} &= S(M) - S(O) \\
+\text{Old}    &= S(O)
+\end{aligned}
+$$
+
+The baseline results use *c* = `r c_base`, the negative exponential case, where the chance of burning does not depend on stand age. Values of *c* above 1 mean older stands are more likely to burn, and values below 1 mean they are less likely to burn. The effect of this choice is tested in [Appendix A](#appendix-sensitivity).
+
+```{r}
+#| label: model
+
+age_class_props <- function(Y, M, O, b, c) {
+  S <- function(x) exp(-(x / b)^c)   # Weibull survival function
+  data.frame(
+    Young  = 1 - S(Y),
+    Mid    = S(Y) - S(M),
+    Mature = S(M) - S(O),
+    Old    = S(O)
+  )
+}
+
+# ---- Helpers used for baseline and sensitivity results --------------------
+to_long <- function(df) {
+  df |>
+    pivot_longer(all_of(age_levels), names_to = "age_class", values_to = "prop") |>
+    mutate(age_class = factor(age_class, levels = age_levels))
+}
+
+summarise_subzone <- function(long) {
+  long |>
+    pivot_wider(id_cols = c(subzone, HNFR_table, c, age_class),
+                names_from = type, values_from = prop) |>
+    rename(lci = flci, median = fmedian, uci = fuci)
+}
+
+summarise_hnfr <- function(long) {
+  long |>
+    inner_join(subzone_area, by = c("subzone", "HNFR_table")) |>
+    group_by(HNFR_table, c, age_class, type) |>
+    summarise(prop = weighted.mean(prop, w = area_ha, na.rm = TRUE), .groups = "drop") |>
+    mutate(prop = if_else(is.nan(prop), NA_real_, prop)) |>
+    pivot_wider(names_from = type, values_from = prop) |>
+    rename(lci = flci, median = fmedian, uci = fuci)
+}
+```
+
+## Ranges, estimated limits and standard deviation
+
+In both approaches, each subzone has a lower, median and upper fire cycle, and the range for each age class comes from the proportions they produce. A shorter fire cycle produces **more** Young forest and **less** Old forest, so for some age classes the lower fire cycle gives the higher proportion.
+
+- **Approach 1** takes the lower and upper proportions from the two fire cycle bounds, whichever bound they come from.
+- **Approach 2** takes the lowest and highest proportions from every fire cycle between the two bounds. This matters for Mid and Mature forest, which can peak at a fire cycle part way between the bounds.
+
+Estimated minimum and maximum limits extend each side of the range outward by `r k` × its distance from the median:
+
+$$
+\begin{aligned}
+\text{est max} &= \text{upper} + `r k` \times (\text{upper} - \text{median}) \\
+\text{est min} &= \text{lower} - `r k` \times (\text{median} - \text{lower})
+\end{aligned}
+$$
+
+For example, a median of 19% and an upper value of 25% gives an estimated maximum of 25 + `r k` × (25 − 19) = `r 25 + k * 6`%. Limits are capped at 0% and 100%.
+
+A standard deviation for each age class is estimated from the lower-to-upper range, treating that range as an `r sd_ci`% interval around the median (± `r sd_divisor / 2` SD):
+
+$$
+\text{SD} = \frac{\text{upper} - \text{lower}}{`r sd_divisor`}
+$$
+
+This standard deviation is used to measure how far current conditions depart from historic levels (@sec-vri).
+
+```{r}
+#| label: limits-function
+
+# Adds estimated min / max and SD to a table with lower, median and upper (proportions)
+add_limits <- function(df) {
+  df |>
+    mutate(
+      estmax = pmin(upper + k * (upper - median), 1),
+      estmin = pmax(lower - k * (median - lower), 0),
+      stdev  = (upper - lower) / sd_divisor
+    )
+}
+```
+
+## Summarising by HNFR
+
+HNFR results are area-weighted means of the subzone results, using the area of each subzone within the HNFR. The weighting is applied separately to the lower, median and upper fire cycle results. HNFR estimated limits are the area-weighted mean of each subzone, most are similar within an HNFR with some exceptions.
+
+# Approach 1: published fire cycles {#sec-approach1}
+
 ## Fire cycles
 
 Fire cycles (*b*, years) for each map label were compiled from published estimates and Phil's interpretation. This analysis uses the BuMo ranges in fire cycle for each unit (`fr_bumo_min`, `fr_bumo_max`). The other sources are kept in the table for comparison. The table is read from `bumo50k_bec_fire_interval_key.csv`, which is shared by the approach 1 and sensitivity scripts.
@@ -241,39 +401,12 @@ fire_run |>
   kable(align = "llrrrl")
 ```
 
-## Survivorship model
+## Model run
 
-The expected proportion of a landscape older than age *t* under a fire cycle *b* follows a Weibull survivorship function:
-
-$$
-S(t) = \exp\left[-\left(\frac{t}{b}\right)^{c}\right]
-$$
-
-where *c* is the Weibull shape parameter. With age class boundaries *Y* (Young/Mid), *M* (Mid/Mature) and *O* (Mature/Old), the expected proportion in each class is:
-
-$$
-\begin{aligned}
-\text{Young}  &= 1 - S(Y) \\
-\text{Mid}    &= S(Y) - S(M) \\
-\text{Mature} &= S(M) - S(O) \\
-\text{Old}    &= S(O)
-\end{aligned}
-$$
-
-The baseline results use *c* = `r c_base`, the negative exponential case, where the chance of burning does not depend on stand age. Values of *c* above 1 mean older stands are more likely to burn, and values below 1 mean they are less likely to burn. The effect of this choice is tested in @sec-sensitivity.
+The survivorship model was run once for each subzone and fire cycle (lower, median and upper), using the age class boundaries in @sec-methods.
 
 ```{r}
-#| label: model
-
-age_class_props <- function(Y, M, O, b, c) {
-  S <- function(x) exp(-(x / b)^c)   # Weibull survival function
-  data.frame(
-    Young  = 1 - S(Y),
-    Mid    = S(Y) - S(M),
-    Mature = S(M) - S(O),
-    Old    = S(O)
-  )
-}
+#| label: approach1-run
 
 # One row per subzone x fire cycle type
 model_inputs <- fire_regime_bec |>
@@ -282,30 +415,6 @@ model_inputs <- fire_regime_bec |>
   inner_join(fire_run_long, by = "subzone")
 
 stopifnot(!anyDuplicated(select(model_inputs, subzone, type)))
-
-# ---- Helpers used for baseline and sensitivity results --------------------
-to_long <- function(df) {
-  df |>
-    pivot_longer(all_of(age_levels), names_to = "age_class", values_to = "prop") |>
-    mutate(age_class = factor(age_class, levels = age_levels))
-}
-
-summarise_subzone <- function(long) {
-  long |>
-    pivot_wider(id_cols = c(subzone, HNFR_table, c, age_class),
-                names_from = type, values_from = prop) |>
-    rename(lci = flci, median = fmedian, uci = fuci)
-}
-
-summarise_hnfr <- function(long) {
-  long |>
-    inner_join(subzone_area, by = c("subzone", "HNFR_table")) |>
-    group_by(HNFR_table, c, age_class, type) |>
-    summarise(prop = weighted.mean(prop, w = area_ha, na.rm = TRUE), .groups = "drop") |>
-    mutate(prop = if_else(is.nan(prop), NA_real_, prop)) |>
-    pivot_wider(names_from = type, values_from = prop) |>
-    rename(lci = flci, median = fmedian, uci = fuci)
-}
 
 # ---- Baseline run ---------------------------------------------------------
 results <- model_inputs |>
@@ -320,40 +429,12 @@ unmatched_area <- model_inputs |>
   anti_join(subzone_area, by = c("subzone", "HNFR_table"))
 ```
 
-## Ranges, estimated limits and standard deviation
-
-Each age class has three estimates per subzone, from the lower, median and upper fire cycles. A shorter fire cycle produces **more** Young forest and **less** Old forest, so for some age classes the lower fire cycle gives the higher proportion. The range for each age class is therefore taken as the actual lower and upper proportions, whichever fire cycle they come from.
-
-Estimated minimum and maximum limits extend each side of the range outward by `r k` × its distance from the median:
-
-$$
-\begin{aligned}
-\text{est max} &= \text{upper} + `r k` \times (\text{upper} - \text{median}) \\
-\text{est min} &= \text{lower} - `r k` \times (\text{median} - \text{lower})
-\end{aligned}
-$$
-
-For example, a median of 19% and an upper value of 25% gives an estimated maximum of 25 + `r k` × (25 − 19) = `r 25 + k * 6`%. Limits are capped at 0% and 100%.
-
-A standard deviation for each age class is estimated from the lower-to-upper range, treating that range as an `r sd_ci`% interval around the median (± `r sd_divisor / 2` SD):
-
-$$
-\text{SD} = \frac{\text{upper} - \text{lower}}{`r sd_divisor`}
-$$
-
-This standard deviation is used to measure how far current conditions depart from historic levels (@sec-vri).
-
 ```{r}
 #| label: est-limits
 
 est_limits <- res_subzone |>
-  mutate(
-    lower  = pmin(lci, uci),
-    upper  = pmax(lci, uci),
-    estmax = pmin(upper + k * (upper - median), 1),
-    estmin = pmax(lower - k * (median - lower), 0),
-    stdev  = (upper - lower) / sd_divisor
-  ) |>
+  mutate(lower = pmin(lci, uci), upper = pmax(lci, uci)) |>
+  add_limits() |>
   select(subzone, HNFR_table, age_class, estmin, lower, median, upper, estmax, stdev) |>
   arrange(HNFR_table, subzone, age_class)
 
@@ -365,13 +446,28 @@ est_hnfr <- est_limits |>
             .groups = "drop")
 ```
 
-## Summarising by HNFR
+```{r}
+#| label: range-check
+#| include: false
 
-HNFR results are area-weighted means of the subzone results, using the area of each subzone within the HNFR. The weighting is applied separately to the lower, median and upper fire cycle results. HNFR estimated limits are the area-weighted mean of each subzone, most are similar within an HNFR with some exceptions.
+# Age classes where the median falls outside the lower-upper range. This happens when
+# the proportion peaks at a fire cycle between the two bounds.
+median_outside <- est_limits |>
+  filter(median < lower - 1e-9 | median > upper + 1e-9)
 
-# Results (*c* = `r c_base`)
+median_outside_txt <- median_outside |>
+  group_by(HNFR_table, age_class) |>
+  summarise(txt = paste0(first(age_class), " forest in HNFR ", first(HNFR_table), " (",
+                         paste(subzone, collapse = ", "), "; SD ",
+                         paste(unique(round(stdev * 100, 1)), collapse = ", "), "%)"),
+            .groups = "drop") |>
+  pull(txt) |>
+  paste(collapse = "; ")
+```
 
-## Expected seral stage distribution by HNFR
+## Results (*c* = `r c_base`)
+
+### Expected seral stage distribution by HNFR
 
 ```{r}
 #| label: tbl-key-results
@@ -405,7 +501,7 @@ ggplot(res_hnfr, aes(x = age_class, y = median, fill = age_class)) +
   theme(panel.grid.major.x = element_blank())
 ```
 
-## Expected seral stage distribution by subzone
+### Expected seral stage distribution by subzone
 
 ```{r}
 #| label: fig-subzone-stack
@@ -430,7 +526,7 @@ res_subzone |>
   )
 ```
 
-## Ranges and estimated limits
+### Ranges and estimated limits
 
 ```{r}
 #| label: fig-est-hnfr
@@ -499,93 +595,411 @@ est_limits |>
 ```
 :::
 
-# Sensitivity to the Weibull shape parameter {#sec-sensitivity}
+# Approach 2: local fire cycles from roll-back {#sec-approach2}
 
-## Approach
-
-The shape parameter *c* controls how the chance of burning changes with stand age, and has a strong effect on how much Old forest is expected. Published values include 1 (negative exponential; burning independent of stand age), 1.2 (Andison) and 4.5 for the boreal (Johnson 1978). The model was rerun with the same age breaks, fire cycles and area weights for *c* from `r min(c_grid)` to `r max(c_grid)` in steps of `r c_grid[2] - c_grid[1]`. In the plots, the dashed line marks *c* = 1 (the baseline) and the dotted line marks *c* = 1.2.
+Approach 2 estimates fire cycles from the age structure of the BuMo forest itself. Historical age-class snapshots are recreated by rolling back the current natural age-class layer in `r step_yrs`-year steps. The area disturbed in each step gives a local disturbance rate, which is converted to a fire cycle and run through the same survivorship model as Approach 1.
 
 ```{r}
-#| label: sensitivity-run
+#| label: a2-read
 
-sens_results <- expand_grid(model_inputs, c = c_grid) |>
-  mutate(age_class_props(early_mid, mid_mature, mature_old, time, c))
+bec_age_all <- read.csv(file.path(dataOutDir, a2_age_file)) |>
+  mutate(HNFR = as.character(HNFR))
 
-sens_long    <- to_long(sens_results)
-sens_subzone <- summarise_subzone(sens_long)
-sens_hnfr    <- summarise_hnfr(sens_long)
+bec_age <- bec_age_all |> filter(!is.na(age), age >= 0)   # limited to aged areas
 
-# Check: the sensitivity run at c = 1 matches the baseline
-check <- inner_join(
-  filter(sens_hnfr, abs(c - c_base) < 1e-9),
-  res_hnfr,
-  by = c("HNFR_table", "age_class"), suffix = c("_sens", "_base")
-)
-stopifnot(isTRUE(all.equal(check$median_sens, check$median_base)))
+start_year <- unique(bec_age$year)      # year the age data represent
+stopifnot(length(start_year) == 1)      # one age year at a time
+
+a2_hnfrs   <- sort(unique(bec_age$HNFR))
+a2_missing <- setdiff(sort(unique(subzone_area$HNFR_table)), a2_hnfrs)
 ```
 
-## Effect on each age class
+`r if (length(a2_missing) > 0) paste0("::: {.callout-important}\n## Provisional results\n\nAge layers are available for HNFR ", paste(a2_hnfrs, collapse = ", "), " only. HNFR ", paste(a2_missing, collapse = ", "), " will be added when the final age layers are received.\n:::") else ""`
+
+## Methods
+
+### Natural age-class data
+
+Stand age comes from the `r start_year` natural age-class rasters (25 m cells) produced by Eclipse, which represent "stood-up" forest. For each HNFR, the BEC/HNFR forest mask was converted to the same grid, and the area of each age (years) was counted for each BEC variant. As in Approach 1, polygons where the BEC unit did not match the mapped fire regime were dropped, and variants were grouped to subzone. Cells inside the mask with no age were left out, so proportions are of the aged area.
+
+::: {.callout-note collapse="true"}
+## Aged and unaged area by subzone
 
 ```{r}
-#| label: fig-sens-lines
-#| fig-cap: "Area-weighted expected proportion of each age class across values of c. Line = median fire cycle; band = lower to upper fire cycle."
+#| label: tbl-a2-area
+
+bec_age_all |>
+  mutate(aged = !is.na(age) & age >= 0) |>
+  group_by(HNFR, Subzone = subzone) |>
+  summarise(aged_ha = sum(area_ha[aged]), no_age_ha = sum(area_ha[!aged]), .groups = "drop") |>
+  transmute(
+    HNFR, Subzone,
+    `Aged area (ha)` = comma(aged_ha, accuracy = 1),
+    `No age (ha)`    = comma(no_age_ha, accuracy = 1),
+    `% with no age`  = round(no_age_ha / (aged_ha + no_age_ha) * 100, 1)
+  ) |>
+  kable(align = "llrrr")
+```
+:::
+
+### Roll-back of age classes
+
+The roll-back follows Murphy (1985), as described by Andison (1998). Ages are grouped into `r step_yrs`-year classes, so class 1 (0–`r step_yrs - 1` years) is the area disturbed in the most recent decade. At each step, the class 1 area is reallocated to the older classes in proportion to their area, class 1 is dropped, and the remaining classes shift one step younger:
+
+$$
+A'_{j-1} = A_j \left(1 + \frac{A_1}{\sum_{i \ge 2} A_i}\right), \quad j = 2, \dots, n
+$$
+
+where $A_j$ is the area in age class *j*. The total area stays constant. Steps continue back towards `r stop_year`, and stop earlier if stands old enough to inform the next step cover less than `r min_old_pct`% of the area.
+
+```{r}
+#| label: a2-rollback
+
+# Start-year age-class vector for each HNFR x subzone. Class j covers ages [10(j - 1), 10j)
+age_vectors <- bec_age |>
+  mutate(cls = floor(age / step_yrs) + 1) |>
+  group_by(HNFR, subzone, cls) |>
+  summarise(area_ha = sum(area_ha), .groups = "drop") |>
+  group_by(HNFR, subzone) |>
+  complete(cls = seq_len(max(cls)), fill = list(area_ha = 0)) |>
+  arrange(cls, .by_group = TRUE) |>
+  summarise(A = list(area_ha), .groups = "drop")
+
+# Area disturbed in each decade, from rolling back one age-class vector
+rollback <- function(A) {
+  total       <- sum(A)
+  share_older <- rev(cumsum(rev(A))) / total      # share of start-year area in class >= j
+  dist        <- list()
+  step        <- 0
+
+  repeat {
+    year      <- start_year - step * step_yrs
+    next_step <- step + 1
+    # Stop: before stop_year, too few classes left, or too little old area to inform the step
+    if (start_year - next_step * step_yrs < stop_year) break
+    if (length(A) < 2 || sum(A[-1]) <= 0) break
+    if (next_step + 1 > length(share_older) ||
+        share_older[next_step + 1] * 100 < min_old_pct) break
+
+    a1 <- A[1]
+    dist[[length(dist) + 1]] <- tibble(
+      decade_start = year - step_yrs, decade_end = year, disturbed_ha = a1
+    )
+    A    <- A[-1] * (1 + a1 / sum(A[-1]))         # reallocate class 1, shift one class younger
+    step <- next_step
+  }
+  bind_rows(dist)
+}
+```
+
+### Annual area disturbed and the median fire cycle
+
+The annual area disturbed (%/yr) in each snapshot is the class 1 area divided by the total aged area and the class width. The mean rate for each subzone uses decades that fall fully within `r hist_from`–`r hist_to`. The median fire cycle is:
+
+$$
+b = `r if (b_method == "ln") "\\frac{-10}{\\ln(1 - p)}" else "\\frac{1000}{P}"`
+$$
+
+`r if (b_method == "ln") "where *p* is the mean share of the area disturbed per decade." else "where *P* is the mean percentage of the area disturbed per decade (Daust and Price)."`
+
+```{r}
+#| label: a2-aab
+
+subzone_total <- age_vectors |>
+  transmute(HNFR, subzone, total_ha = map_dbl(A, sum))
+
+aab <- age_vectors |>
+  mutate(out = map(A, rollback)) |>
+  select(HNFR, subzone, out) |>
+  unnest(out) |>
+  left_join(subzone_total, by = c("HNFR", "subzone")) |>
+  mutate(snapshot = decade_end,
+         aab_pct  = disturbed_ha / total_ha / step_yrs * 100)
+
+# HNFR series: subzones combined, weighted by area
+aab_hnfr <- aab |>
+  group_by(HNFR, snapshot) |>
+  summarise(aab_pct = sum(disturbed_ha) / sum(total_ha) / step_yrs * 100, .groups = "drop")
+
+# Mean historical rate and fire cycle
+aab_hist <- aab |>
+  filter(decade_start >= hist_from, decade_end <= hist_to) |>
+  group_by(HNFR, subzone) |>
+  summarise(n_decades = n(), first_decade = min(decade_start),
+            mean_aab_pct = mean(aab_pct), .groups = "drop") |>
+  mutate(
+    pct_per_decade = mean_aab_pct * step_yrs,
+    b_rollback = if (b_method == "ln") -step_yrs / log(1 - pct_per_decade / 100)
+                 else 1000 / pct_per_decade
+  )
+```
+
+### Confidence interval for the fire cycle
+
+The uncertainty in the fire cycle comes from a negative exponential model fitted to the `r start_year` ages by maximum likelihood, with ages grouped into `r step_yrs`-year bins. Only stands that originated by `r hist_to` are used. Two versions were fitted:
+
+- **Untruncated**: all ages are used as mapped.
+- **Truncated**: stands older than `r trunc_age` years are treated as "older than `r trunc_age`, exact age unknown" (Johnson and Gutsell 1994).
+
+The `r ci_level * 100`% confidence intervals use a quasi-likelihood (Reed et al. 1998). This widens the interval to allow for fires burning large, clumped areas instead of independent hectares.
+
+The `r tolower(ci_version)` fit is used for the fire cycle bounds. Its interval is rescaled to sit around the roll-back median, so the lower and upper fire cycles are the median multiplied by the ratio of each confidence bound to the fitted value.
+
+```{r}
+#| label: a2-negexp
+
+# Binned multinomial likelihood for the negative exponential, with the last bin open-ended.
+# phi = Pearson X^2 / (bins - 2);  CI = { b : 2 [l(b_hat) - l(b)] / phi <= qchisq(level, 1) }
+fit_negexp <- function(ages, area, a0, trunc = NULL, w = step_yrs, level = ci_level) {
+  keep <- ages >= a0
+  x    <- ages[keep] - a0
+  y    <- area[keep]
+  open_from <- if (is.null(trunc)) floor(max(x) / w) * w else trunc - a0
+
+  bins <- tibble(x = x, y = y) |>
+    mutate(lo = if_else(x >= open_from, open_from, floor(x / w) * w)) |>
+    group_by(lo) |>
+    summarise(y = sum(y), .groups = "drop") |>
+    complete(lo = seq(0, open_from, by = w), fill = list(y = 0)) |>
+    mutate(hi = if_else(lo == open_from, Inf, lo + w))
+
+  probs  <- function(b) exp(-bins$lo / b) - ifelse(is.finite(bins$hi), exp(-bins$hi / b), 0)
+  loglik <- function(b) { p <- probs(b); sum(bins$y[bins$y > 0] * log(p[bins$y > 0])) }
+
+  opt   <- optimize(function(lb) -loglik(exp(lb)), interval = log(c(1, 1e5)))
+  b_hat <- exp(opt$minimum)
+  l_max <- loglik(b_hat)
+
+  mu   <- sum(bins$y) * probs(b_hat)
+  phi  <- max(1, sum((bins$y - mu)^2 / mu) / max(nrow(bins) - 2, 1))
+  crit <- qchisq(level, df = 1)
+  f    <- function(b) 2 * (l_max - loglik(b)) / phi - crit
+
+  tibble(
+    pct_censored = if (is.null(trunc)) 0 else
+      sum(bins$y[!is.finite(bins$hi)]) / sum(bins$y) * 100,
+    b_hat   = b_hat,
+    b_lower = tryCatch(uniroot(f, c(b_hat / 1000, b_hat))$root, error = function(e) NA_real_),
+    b_upper = tryCatch(uniroot(f, c(b_hat, b_hat * 1000))$root, error = function(e) Inf),
+    dispersion = phi
+  )
+}
+
+a0 <- start_year - hist_to    # only stands that originated by hist_to inform b
+
+negexp_fits <- bec_age |>
+  group_by(HNFR, subzone) |>
+  summarise(
+    Untruncated = list(fit_negexp(age, area_ha, a0)),
+    Truncated   = list(fit_negexp(age, area_ha, a0, trunc = trunc_age)),
+    .groups = "drop"
+  ) |>
+  pivot_longer(c(Untruncated, Truncated), names_to = "version", values_to = "fit") |>
+  unnest(fit)
+
+# Median from the roll-back rate; interval width from the fit, centred on that median
+local_cycles <- aab_hist |>
+  rename(b_median = b_rollback) |>
+  left_join(negexp_fits |>
+              filter(version == ci_version) |>
+              select(HNFR, subzone, b_hat, b_lower_fit = b_lower, b_upper_fit = b_upper),
+            by = c("HNFR", "subzone")) |>
+  mutate(
+    median_inside_ci = b_median >= b_lower_fit & b_median <= b_upper_fit,
+    b_lower = b_median * b_lower_fit / b_hat,
+    b_upper = b_median * b_upper_fit / b_hat
+  )
+```
+
+### Expected seral amounts
+
+The local fire cycles were run through the survivorship model with *c* = `r c_base` and the same age class boundaries as Approach 1. The lower and upper proportions are the lowest and highest values from all fire cycles between the two bounds. Estimated limits and standard deviations follow @sec-methods.
+
+```{r}
+#| label: a2-seral
+
+age_breaks <- fire_regime_bec |>
+  filter(!is.na(early_mid)) |>
+  distinct(subzone, early_mid, mid_mature, mature_old)
+
+a2_limits <- local_cycles |>
+  inner_join(age_breaks, by = "subzone") |>
+  filter(is.finite(b_lower), is.finite(b_upper)) |>
+  mutate(res = pmap(list(early_mid, mid_mature, mature_old, b_lower, b_median, b_upper),
+                    function(Y, M, O, lo, med, hi) {
+                      bs   <- seq(min(lo, med), max(hi, med), length.out = 200)
+                      grid <- age_class_props(Y, M, O, bs, c_base)
+                      tibble(age_class = age_levels,
+                             lower  = map_dbl(grid, min),
+                             median = unlist(age_class_props(Y, M, O, med, c_base)),
+                             upper  = map_dbl(grid, max))
+                    })) |>
+  select(HNFR_table = HNFR, subzone, res) |>
+  unnest(res) |>
+  mutate(age_class = factor(age_class, levels = age_levels)) |>
+  add_limits() |>
+  select(subzone, HNFR_table, age_class, estmin, lower, median, upper, estmax, stdev) |>
+  arrange(HNFR_table, subzone, age_class)
+```
+
+## Results (*c* = `r c_base`)
+
+### Annual area disturbed
+
+```{r}
+#| label: fig-a2-aab-hnfr
+#| fig-cap: "Annual area disturbed (%/yr) by snapshot and HNFR, with subzones combined by area. Each bar is the decade ending in the year shown. Each panel has its own y-axis."
 #| fig-width: 10
-#| fig-height: 7
+#| fig-height: 4.5
 
-ggplot(sens_hnfr, aes(x = c, colour = age_class, fill = age_class)) +
-  lit_lines +
-  geom_ribbon(aes(ymin = pmin(lci, uci), ymax = pmax(lci, uci)),
-              alpha = 0.25, colour = NA, na.rm = TRUE) +
-  geom_line(aes(y = median), linewidth = 0.9) +
-  facet_wrap(~ HNFR_table, nrow = 2, labeller = labeller(HNFR_table = hnfr_lab)) +
-  scale_colour_manual(values = age_cols, name = "Age class") +
-  scale_fill_manual(values = age_cols, name = "Age class") +
-  scale_y_continuous(labels = percent, limits = c(0, 1)) +
-  labs(x = "Weibull shape parameter (c)", y = "Proportion of HNFR area") +
+ggplot(aab_hnfr, aes(x = factor(snapshot), y = aab_pct)) +
+  geom_col(fill = "grey90", colour = "black", width = 0.5) +
+  facet_wrap(~ HNFR, labeller = labeller(HNFR = hnfr_lab), scales = "free") +
+  scale_y_continuous(labels = label_number(accuracy = 0.1),
+                     expand = expansion(mult = c(0, 0.08))) +
+  labs(x = "Year of age-class snapshot", y = "Area disturbed per year (%)") +
   theme_seral +
-  theme(legend.position = "top")
+  theme(panel.grid.major.x = element_blank(),
+        axis.text.x = element_text(angle = 90, vjust = 0.5, hjust = 1, size = 8))
 ```
-
-```{r, include=FALSE}
-#| label: fig-sens-stack
-#| fig-cap: "Area-weighted age-class composition at the median fire cycle across values of c."
-#| fig-width: 10
-#| fig-height: 7
-
-ggplot(sens_hnfr, aes(x = c, y = median, fill = age_class)) +
-  geom_area(position = position_stack(reverse = TRUE), alpha = 0.95) +
-  lit_lines +
-  facet_wrap(~ HNFR_table, nrow = 2, labeller = labeller(HNFR_table = hnfr_lab)) +
-  scale_fill_manual(values = age_cols, name = "Age class") +
-  scale_x_continuous(expand = c(0, 0)) +
-  scale_y_continuous(labels = percent, expand = c(0, 0)) +
-  labs(x = "Weibull shape parameter (c)", y = "Proportion of HNFR area") +
-  theme_seral +
-  theme(legend.position = "top", panel.spacing = unit(1, "lines"))
-```
-
-
-## Summary table
 
 ```{r}
-#| label: tbl-sens
-#| tbl-cap: "Area-weighted expected proportion (%) of each age class by HNFR at selected values of c, at the median fire cycle."
+#| label: fig-a2-aab-subzone
+#| fig-cap: !expr 'paste0("Annual area disturbed (%/yr) by snapshot and subzone, from rolling back ", start_year, " ages. Dashed line = mean for ", hist_from, " to ", hist_to, ".")'
+#| fig-width: 11
+#| fig-height: 8
 
-sens_table <- sens_hnfr |>
-  filter(round(c, 2) %in% round(c_report, 2))
+ggplot(aab, aes(x = factor(snapshot), y = aab_pct)) +
+  geom_col(fill = "grey90", colour = "black", width = 0.5) +
+  geom_hline(data = aab_hist, aes(yintercept = mean_aab_pct),
+             linetype = "dashed", colour = "#B2182B") +
+  facet_wrap(~ paste0(subzone, " (HNFR ", HNFR, ")"), scales = "free_x") +
+  scale_y_continuous(labels = label_number(accuracy = 0.1),
+                     expand = expansion(mult = c(0, 0.08))) +
+  labs(x = "Year of age-class snapshot", y = "Area disturbed per year (%)") +
+  theme_seral +
+  theme(panel.grid.major.x = element_blank(),
+        axis.text.x = element_text(angle = 90, vjust = 0.5, hjust = 1, size = 7))
+```
 
-sens_table |>
-  mutate(median = round(median * 100, 1),
-         c = paste0("c = ", c)) |>
-  select(HNFR = HNFR_table, `Age class` = age_class, c, median) |>
-  pivot_wider(names_from = c, values_from = median) |>
-  arrange(HNFR, `Age class`) |>
+### Local fire cycles
+
+```{r}
+#| label: a2-cycle-compare
+
+cycle_compare <- local_cycles |>
+  left_join(select(fire_run, subzone, a1_median = fmedian, a1_lower = flci, a1_upper = fuci),
+            by = "subzone") |>
+  mutate(vs_a1 = case_when(
+    b_median < a1_lower ~ "Shorter",
+    b_median > a1_upper ~ "Longer",
+    TRUE                ~ "Within"
+  ))
+
+n_vs <- function(x) sum(cycle_compare$vs_a1 == x)
+```
+
+Across `r nrow(cycle_compare)` subzones, the local median fire cycle is within the Approach 1 range in `r n_vs("Within")`, shorter than that range in `r n_vs("Shorter")` and longer in `r n_vs("Longer")`. The roll-back median falls inside the fitted `r ci_level * 100`% confidence interval in `r sum(local_cycles$median_inside_ci, na.rm = TRUE)` of `r nrow(local_cycles)` subzones. Where it falls outside, the two local methods disagree and the fire cycle is less certain.
+
+```{r}
+#| label: tbl-a2-cycles
+#| tbl-cap: "Local fire cycles (years) from Approach 2, with the Approach 1 fire cycles for comparison: median (lower to upper)."
+
+cycle_compare |>
+  arrange(HNFR, subzone) |>
+  transmute(
+    HNFR, Subzone = subzone,
+    Decades = n_decades, `Earliest decade starts` = first_decade,
+    `Mean rate (%/yr)` = round(mean_aab_pct, 2),
+    `Approach 2` = paste0(round(b_median), " (", round(b_lower), " to ", round(b_upper), ")"),
+    `Approach 1` = paste0(round(a1_median), " (", round(a1_lower), " to ", round(a1_upper), ")"),
+    `vs Approach 1 range` = vs_a1,
+    `Median inside fitted CI` = if_else(median_inside_ci, "Yes", "No")
+  ) |>
+  kable(align = "llrrrrrll")
+```
+
+::: {.callout-note collapse="true"}
+## Negative exponential fits (years)
+
+```{r}
+#| label: tbl-a2-fits
+
+negexp_fits |>
+  transmute(
+    HNFR, Subzone = subzone, Fit = version,
+    `Fire cycle` = round(b_hat), Lower = round(b_lower), Upper = round(b_upper),
+    `% of area over truncation age` = if_else(version == "Truncated",
+                                              as.character(round(pct_censored, 1)), ""),
+    Dispersion = comma(dispersion, accuracy = 0.1)
+  ) |>
+  kable(align = "lllrrrrr")
+```
+:::
+
+### Expected seral stage distribution by subzone
+
+```{r}
+#| label: tbl-a2-results
+#| tbl-cap: "Expected proportion of each age class by subzone from Approach 2: median (lower to upper)."
+
+a2_limits |>
+  mutate(value = paste0(percent(median, accuracy = 1), " (",
+                        percent(lower, accuracy = 1), " to ",
+                        percent(upper, accuracy = 1), ")")) |>
+  select(HNFR = HNFR_table, Subzone = subzone, age_class, value) |>
+  pivot_wider(names_from = age_class, values_from = value) |>
+  kable(align = "llrrrr")
+```
+
+::: {.callout-note collapse="true"}
+## Ranges, estimated limits and standard deviation by subzone (%)
+
+```{r}
+#| label: tbl-a2-limits
+
+a2_limits |>
+  mutate(across(estmin:stdev, ~ round(.x * 100, 1))) |>
+  rename(Subzone = subzone, HNFR = HNFR_table, `Age class` = age_class,
+         `Est min` = estmin, Lower = lower, Median = median,
+         Upper = upper, `Est max` = estmax, SD = stdev) |>
   kable()
+```
+:::
+
+### Comparison with Approach 1
+
+```{r}
+#| label: fig-compare-approaches
+#| fig-cap: "Expected age-class amounts from Approach 1 and Approach 2. Point = median fire cycle; line = lower to upper."
+#| fig-width: 11
+#| fig-height: 8
+
+compare_12 <- bind_rows(
+  est_limits |>
+    semi_join(a2_limits, by = c("HNFR_table", "subzone")) |>
+    mutate(approach = names(approach_cols)[1]),
+  a2_limits |> mutate(approach = names(approach_cols)[2])
+)
+
+ggplot(compare_12, aes(x = age_class, y = median, colour = approach)) +
+  geom_linerange(aes(ymin = lower, ymax = upper),
+                 position = position_dodge(width = 0.5), linewidth = 0.8) +
+  geom_point(position = position_dodge(width = 0.5), size = 2) +
+  facet_wrap(~ paste0(subzone, " (HNFR ", HNFR_table, ")")) +
+  scale_colour_manual(values = approach_cols, name = NULL) +
+  scale_y_continuous(labels = percent) +
+  expand_limits(y = 0) +
+  labs(x = NULL, y = "Proportion of subzone") +
+  theme_seral +
+  theme(legend.position = "top", panel.grid.major.x = element_blank())
 ```
 
 # Comparison with current conditions (VRI 2025) {#sec-vri}
 
 ## Approach
+
+The historic ranges in this section are from Approach 1 (@sec-approach1), which covers all HNFRs. Approach 2 is not used in the comparison or the ratings.
 
 ### Current forest age
 
@@ -597,7 +1011,15 @@ Current stand age was taken from the 2025 Vegetation Resources Inventory (VRI, `
 #| code-fold: show
 #| code-summary: "How current proportions were calculated (run in the VRI comparison script)"
 
-alldf <- all |>                                    # BEC/HNFR forest mask x VRI 2025
+# Not run when rendering, because the layer is large. It can be run on its own after the
+# setup and bec-key chunks. The document reads the saved comparison table instead.
+
+# BEC/HNFR forest mask x VRI 2025, intersected in QGIS
+all <- st_read(file.path(spatialOutDir, "BEC_hnfr_BuMo_forest_mask_vri25int1.gpkg"))
+
+alldf <- all |>
+  mutate(area_ha_int = round(as.numeric(st_area(geom)) * 0.0001, 3),
+         subzone     = sub("[0-9].*$", "", MAP_LABEL)) |>
   st_drop_geometry() |>
   filter(is.na(BCLCS_LEVEL_2) | BCLCS_LEVEL_2 != "W", matched == TRUE, area_ha_int > 0) |>
   mutate(PROJ_AGE_1 = ifelse(is.na(PROJ_AGE_1), 0, PROJ_AGE_1)) |>
@@ -654,7 +1076,7 @@ $$
 z = \frac{\text{current \%} - \text{historic median \%}}{\text{SD of historic \%}}
 $$
 
-The standard deviation is the historic SD described in the methods: (upper − lower) / `r sd_divisor`, which treats the historic range as an `r sd_ci`% interval. Following the protocol, historic amounts are assumed to be normally distributed around the median. The z-score is converted to a likelihood with the normal distribution:
+The standard deviation is the historic SD described in @sec-methods: (upper − lower) / `r sd_divisor`, which treats the historic range as an `r sd_ci`% interval. Following the protocol, historic amounts are assumed to be normally distributed around the median. The z-score is converted to a likelihood with the normal distribution:
 
 - **Early seral increase** (Young): likelihood = Φ(*z*), the share of the historic distribution below the current amount.
 - **Mature and old loss**, and **old forest loss**: likelihood = 1 − Φ(*z*), the share of the historic distribution above the current amount.
@@ -898,6 +1320,58 @@ vri_hazard |>
   theme(legend.position = "top", panel.grid.major.y = element_blank())
 ```
 
+@fig-hazard-map shows where each hazard class occurs. Ratings are assigned by subzone within each HNFR, so all forest in a subzone has the same rating and the map does not show variation within a subzone.
+
+```{r}
+#| label: hazard-map-data
+
+# Forest mask dissolved to one feature per HNFR x subzone. Uses the layer written by
+# 03_departure_of_current.R if it exists; otherwise dissolves the forest mask here (slower).
+# Only the polygons are used: the ratings always come from this document.
+hazard_gpkg <- file.path(spatialOutDir, "bumo_habitat_change_hazard.gpkg")
+
+if (file.exists(hazard_gpkg)) {
+  hazard_polys <- st_read(hazard_gpkg, layer = "hazard_subzone", quiet = TRUE) |>
+    select(HNFR_table, subzone) |>
+    mutate(HNFR_table = as.character(HNFR_table))
+} else {
+  hazard_polys <- st_read(file.path(spatialOutDir, "BEC_hnfr_BuMo_forest_mask.gpkg"), quiet = TRUE) |>
+    filter(matched == TRUE) |>
+    mutate(subzone    = sub("[0-9].*$", "", MAP_LABEL),
+           HNFR_table = as.character(HNFR_table)) |>
+    st_make_valid() |>
+    group_by(HNFR_table, subzone) |>
+    summarise(.groups = "drop")
+}
+
+hazard_map <- hazard_polys |>
+  st_simplify(preserveTopology = TRUE, dTolerance = 100) |>      # for drawing speed only
+  left_join(select(vri_hazard, HNFR_table, subzone, habitat_change_hazard),
+            by = c("HNFR_table", "subzone")) |>
+  mutate(
+    hazard = coalesce(as.character(habitat_change_hazard), "Not rated"),
+    hazard = factor(hazard, levels = c(hazard_levels, "Not rated"))
+  )
+
+aoi <- st_read(file.path(spatialDir, "AOI_50k.gpkg"), quiet = TRUE) |>
+  st_transform(st_crs(hazard_map))
+```
+
+```{r}
+#| label: fig-hazard-map
+#| fig-cap: "Habitat change hazard by BEC subzone, from current conditions (VRI 2025) and Approach 1 historic ranges. Grey = forest mask with no rating (for example, parkland and alpine units); white = outside the forest mask, or BEC unit does not match the mapped fire regime; black line = study area with 50 km buffer."
+#| fig-width: 9
+#| fig-height: 8.5
+
+ggplot(hazard_map) +
+  geom_sf(aes(fill = hazard), colour = "grey40", linewidth = 0.1, show.legend = "polygon") +
+  geom_sf(data = aoi, fill = NA, colour = "black", linewidth = 0.5, show.legend = FALSE) +
+  scale_fill_manual(values = c(hazard_cols, "Not rated" = "grey80"),
+                    name = "Habitat change\nhazard", drop = FALSE) +
+  theme_void(base_size = 11) +
+  theme(legend.position = "right")
+```
+
 ```{r}
 #| label: tbl-vri-ratings
 #| tbl-cap: "Likelihoods (%) and ratings by subzone."
@@ -920,18 +1394,119 @@ The protocol's hazard rating is built to detect habitat change from forestry-typ
 
 # Assumptions and caveats
 
+## Data and shared methods
+
 - **Unmatched BEC polygons** were dropped before calculating areas. These are mostly very small and have little effect on the area weights.
 - **"Not calculated" units** (`r paste(not_calculated, collapse = ", ")`) have no age class definitions and are excluded from both the subzone and HNFR results.
-- **Missing fire cycle bounds** for HNFR 6a and 8 are estimated from the Andison relationship rather than published ranges.
-- **Lower and upper** refer to proportions, not fire cycles. For Young forest, the shorter (lower) fire cycle produces the higher proportion.
+- **The baseline uses *c* = `r c_base`.** [Appendix A](#appendix-sensitivity) shows how strongly the Old forest estimates depend on this choice. The tested range (`r min(c_grid)`–`r max(c_grid)`) does not reach the boreal value of 4.5.
 - **Estimated min and max limits** are a simple widening of the fire cycle range, not a statistical confidence interval, and are capped at 0–100%.
 - **HNFR summaries** are area-weighted means of subzone values. HNFR estimated limits are area-weighted means of subzone limits, not formally pooled intervals.
-- **The baseline uses *c* = `r c_base`.** The sensitivity analysis shows how strongly the Old forest estimates depend on this choice. The tested range (`r min(c_grid)`–`r max(c_grid)`) does not reach the boreal value of 4.5.
+
+## Approach 1
+
+- **Missing fire cycle bounds** for HNFR 6a and 8 are estimated from the Andison relationship rather than published ranges.
+- **Lower and upper** refer to proportions, not fire cycles. For Young forest, the shorter (lower) fire cycle produces the higher proportion.
+`r if (nrow(median_outside) > 0) paste0("- **Median outside its range.** For ", median_outside_txt, ", the median falls outside the lower-to-upper range because the proportion peaks between the two fire cycle bounds. The range and SD for these classes are too narrow, and the estimated limits are not meaningful. Z-scores, likelihoods and hazard ratings that depend on them should be treated with caution.") else ""`
+`r if (nrow(unmatched_area) > 0) paste0("- **Subzones without an area match** in the HNFR area table are left out of the HNFR summaries: ", paste0(unmatched_area$subzone, " (HNFR ", unmatched_area$HNFR_table, ")", collapse = ", "), ". Check that the HNFR assigned in the age class table matches the spatial data.") else ""`
+
+## Approach 2
+
+`r if (length(a2_missing) > 0) paste0("- **Coverage is incomplete.** Results are for HNFR ", paste(a2_hnfrs, collapse = ", "), " only and use the ", start_year, " age layer.") else paste0("- **Age data** are from the ", start_year, " age layer only.")`
+- **Older decades are less certain.** Evidence of past fires is removed by later fires, so the early snapshots rest on a small area of old stands. The roll-back stops when less than `r min_old_pct`% of the area can inform a step.
+- **Reallocation assumes fire burned all ages equally.** Each decade's disturbed area is returned to the older classes in proportion to their area, which is consistent with *c* = 1.
+- **The median and the interval come from different methods.** The median is from the roll-back rate and the interval width is from the negative exponential fit.
+- **Ranges are calculated differently in the two approaches.** Approach 2 uses every fire cycle between the bounds and Approach 1 uses the bounds only, so the widths in @fig-compare-approaches are not strictly equivalent for Mid and Mature forest.
+- **Cells with no age** are left out of Approach 2. In the VRI comparison, polygons with no age are counted as Young.
+
+## Comparison with VRI 2025
+
 - **Current age** comes from VRI projected age of the leading species. Polygons with no projected age were treated as age 0 (Young), which may overstate Young forest where ages are simply missing.
 - **The z-score standard deviation** reflects uncertainty in the fire cycle only, not the full natural variability of age-class amounts. The protocol's literature-based variability is wider, so the likelihoods here are likely more extreme (closer to 0 or 1) than they would be under the protocol's standard deviations.
 - **Mature and Old Forest Loss** uses the higher of the Mature and Old loss likelihoods, not a combined Mature-plus-Old amount.
 - **HNFR summaries of the VRI comparison** are weighted by the forest areas from the area table in the methods, which are very close to, but not identical with, the VRI-intersected areas.
-`r if (nrow(unmatched_area) > 0) paste0("- **Subzones without an area match** in the HNFR area table are left out of the HNFR summaries: ", paste0(unmatched_area$subzone, " (HNFR ", unmatched_area$HNFR_table, ")", collapse = ", "), ". Check that the HNFR assigned in the age class table matches the spatial data.") else ""`
+
+# Appendix A: Sensitivity to the Weibull shape parameter (*c*) {#appendix-sensitivity .unnumbered}
+
+## Approach {.unnumbered}
+
+The shape parameter *c* controls how the chance of burning changes with stand age, and has a strong effect on how much Old forest is expected. Published values include 1 (negative exponential; burning independent of stand age), 1.2 (Andison) and 4.5 for the boreal (Johnson 1978). The test uses the Approach 1 fire cycles. The model was rerun with the same age breaks, fire cycles and area weights for *c* from `r min(c_grid)` to `r max(c_grid)` in steps of `r c_grid[2] - c_grid[1]`. In the plots, the dashed line marks *c* = 1 (the baseline) and the dotted line marks *c* = 1.2.
+
+```{r}
+#| label: sensitivity-run
+
+sens_results <- expand_grid(model_inputs, c = c_grid) |>
+  mutate(age_class_props(early_mid, mid_mature, mature_old, time, c))
+
+sens_long    <- to_long(sens_results)
+sens_subzone <- summarise_subzone(sens_long)
+sens_hnfr    <- summarise_hnfr(sens_long)
+
+# Check: the sensitivity run at c = 1 matches the baseline
+check <- inner_join(
+  filter(sens_hnfr, abs(c - c_base) < 1e-9),
+  res_hnfr,
+  by = c("HNFR_table", "age_class"), suffix = c("_sens", "_base")
+)
+stopifnot(isTRUE(all.equal(check$median_sens, check$median_base)))
+```
+
+## Effect on each age class {.unnumbered}
+
+```{r}
+#| label: fig-sens-lines
+#| fig-cap: "Area-weighted expected proportion of each age class across values of c. Line = median fire cycle; band = lower to upper fire cycle."
+#| fig-width: 10
+#| fig-height: 7
+
+ggplot(sens_hnfr, aes(x = c, colour = age_class, fill = age_class)) +
+  lit_lines +
+  geom_ribbon(aes(ymin = pmin(lci, uci), ymax = pmax(lci, uci)),
+              alpha = 0.25, colour = NA, na.rm = TRUE) +
+  geom_line(aes(y = median), linewidth = 0.9) +
+  facet_wrap(~ HNFR_table, nrow = 2, labeller = labeller(HNFR_table = hnfr_lab)) +
+  scale_colour_manual(values = age_cols, name = "Age class") +
+  scale_fill_manual(values = age_cols, name = "Age class") +
+  scale_y_continuous(labels = percent, limits = c(0, 1)) +
+  labs(x = "Weibull shape parameter (c)", y = "Proportion of HNFR area") +
+  theme_seral +
+  theme(legend.position = "top")
+```
+
+```{r, include=FALSE}
+#| label: fig-sens-stack
+#| fig-cap: "Area-weighted age-class composition at the median fire cycle across values of c."
+#| fig-width: 10
+#| fig-height: 7
+
+ggplot(sens_hnfr, aes(x = c, y = median, fill = age_class)) +
+  geom_area(position = position_stack(reverse = TRUE), alpha = 0.95) +
+  lit_lines +
+  facet_wrap(~ HNFR_table, nrow = 2, labeller = labeller(HNFR_table = hnfr_lab)) +
+  scale_fill_manual(values = age_cols, name = "Age class") +
+  scale_x_continuous(expand = c(0, 0)) +
+  scale_y_continuous(labels = percent, expand = c(0, 0)) +
+  labs(x = "Weibull shape parameter (c)", y = "Proportion of HNFR area") +
+  theme_seral +
+  theme(legend.position = "top", panel.spacing = unit(1, "lines"))
+```
+
+## Summary table {.unnumbered}
+
+```{r}
+#| label: tbl-sens
+#| tbl-cap: "Area-weighted expected proportion (%) of each age class by HNFR at selected values of c, at the median fire cycle."
+
+sens_table <- sens_hnfr |>
+  filter(round(c, 2) %in% round(c_report, 2))
+
+sens_table |>
+  mutate(median = round(median * 100, 1),
+         c = paste0("c = ", c)) |>
+  select(HNFR = HNFR_table, `Age class` = age_class, c, median) |>
+  pivot_wider(names_from = c, values_from = median) |>
+  arrange(HNFR, `Age class`) |>
+  kable()
+```
 
 ```{r}
 #| label: write-outputs
@@ -946,5 +1521,10 @@ if (write_outputs) {
     mutate(sens_table, across(c(lci, median, uci), ~ round(.x * 100, 1))),
     file.path(dataOutDir, "bumo50k_sens_c_hnfr_summary.csv"), row.names = FALSE
   )
+  write.csv(
+    mutate(a2_limits, across(estmin:stdev, ~ round(.x * 100, 1))),
+    file.path(dataOutDir, "bumo50k_subzone_approach2_estimates.csv"), row.names = FALSE
+  )
+  write.csv(local_cycles, file.path(dataOutDir, "bumo_approach2_fire_cycles.csv"), row.names = FALSE)
 }
 ```
