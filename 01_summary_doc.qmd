@@ -99,7 +99,7 @@ pct <- function(x) percent(x, accuracy = 0.1)
 - [ ] Rerun Approach 2 with the final 2024 layers for all HNFRs (@sec-approach2 currently uses a test file)
 - [ ] Run the roll-back from the 2010 layers to 1800, and use the 2024 layers for the most recent period (2004 onward)
 - [ ] Correct the overlapping age bins in the truncated fit (Approach 2)
-- [ ] Check the habitat change hazard map (@fig-hazard-map) once the ratings are final
+- [ ] Check the hazard maps (@fig-hazard-map, @fig-indicator-maps and @fig-young-map) once the ratings are final
 - [ ] Update the VRI 2025 comparison once the decisions below are made
 
 **Decisions and confirmations**
@@ -1202,7 +1202,7 @@ ggplot(vri_hnfr, aes(x = age_class)) +
   geom_point(aes(y = median), shape = 21, size = 3, fill = "white",
              colour = "grey30", stroke = 0.9) +
   geom_point(aes(y = observed, fill = status), shape = 23, size = 3.8,
-             colour = "black", stroke = 0.6) +
+             colour = "black", stroke = 0.6, show.legend = TRUE) +
   geom_text(aes(y = observed, label = paste0(round(observed), "%")),
             nudge_x = 0.3, size = 3, hjust = 0) +
   facet_wrap(~ HNFR_table, nrow = 2, labeller = labeller(HNFR_table = hnfr_lab)) +
@@ -1248,7 +1248,7 @@ vri_comp |>
   mutate(panel = coalesce(panel, paste0(subzone, " (", HNFR_table, ")\nNot rated")),
          panel = factor(panel, levels = unique(c(panel_order$panel, sort(unique(panel)))))) |>
   ggplot(aes(x = age_class)) +
-  geom_col(aes(y = observed, fill = status), width = 0.65, alpha = 0.85) +
+  geom_col(aes(y = observed, fill = status), width = 0.65, alpha = 0.85, show.legend = TRUE) +
   geom_errorbar(aes(ymin = lower, ymax = upper), width = 0.3, linewidth = 0.6) +
   geom_point(aes(y = median), shape = 21, size = 2, fill = "white", stroke = 0.7) +
   facet_wrap(~ panel, ncol = 5) +
@@ -1261,38 +1261,6 @@ vri_comp |>
 ```
 
 ### Habitat change hazard
-
-```{r}
-#| label: fig-hazard-matrix
-#| fig-cap: "Subzones placed on the habitat change hazard matrix by their Early Seral Forest Increase and Mature and Old Forest Loss ratings."
-#| fig-width: 8
-#| fig-height: 8
-
-matrix_cells <- hazard_matrix |>
-  mutate(
-    early_rating          = factor(early_rating, levels = c("Low", "Moderate", "High")),
-    mo_rating             = factor(mo_rating,    levels = c("Low", "Moderate", "High")),
-    habitat_change_hazard = factor(habitat_change_hazard, levels = hazard_levels)
-  )
-
-matrix_labels <- vri_hazard |>
-  filter(!is.na(early_rating), !is.na(mo_rating)) |>
-  group_by(early_rating, mo_rating) |>
-  summarise(label = paste0(subzone, " (", HNFR_table, ")", collapse = "\n"), .groups = "drop")
-
-ggplot(matrix_cells, aes(x = mo_rating, y = early_rating)) +
-  geom_tile(aes(fill = habitat_change_hazard), colour = "white", linewidth = 2, alpha = 0.85) +
-  geom_text(aes(label = toupper(habitat_change_hazard)),
-            nudge_y = 0.4, size = 3, fontface = "bold", colour = "grey25") +
-  geom_text(data = matrix_labels, aes(label = label), size = 2.8, lineheight = 0.9) +
-  scale_fill_manual(values = hazard_cols, guide = "none", drop = FALSE) +
-  scale_x_discrete(drop = FALSE) +
-  scale_y_discrete(drop = FALSE) +
-  coord_equal() +
-  labs(x = "Mature and Old Forest Loss rating", y = "Early Seral Forest Increase rating") +
-  theme_seral +
-  theme(panel.grid = element_blank())
-```
 
 ```{r}
 #| label: fig-hazard-area
@@ -1309,7 +1277,8 @@ vri_hazard |>
   ungroup() |>
   ggplot(aes(x = pct, y = factor(HNFR_table, levels = rev(sort(unique(HNFR_table)))),
              fill = habitat_change_hazard)) +
-  geom_col(width = 0.7, position = position_stack(reverse = TRUE), colour = "white") +
+  geom_col(width = 0.7, position = position_stack(reverse = TRUE), colour = "white",
+           show.legend = TRUE) +
   geom_text(aes(label = if_else(pct >= 8, paste0(comma(area_ha, accuracy = 1), " ha"), "")),
             position = position_stack(vjust = 0.5, reverse = TRUE), size = 2.8) +
   scale_fill_manual(values = hazard_cols, name = "Habitat change hazard", drop = FALSE) +
@@ -1320,7 +1289,7 @@ vri_hazard |>
   theme(legend.position = "top", panel.grid.major.y = element_blank())
 ```
 
-@fig-hazard-map shows where each hazard class occurs. Ratings are assigned by subzone within each HNFR, so all forest in a subzone has the same rating and the map does not show variation within a subzone.
+The maps show where each hazard class occurs (@fig-hazard-map), the indicator ratings behind it (@fig-indicator-maps), and how far current Young forest is from its historic median (@fig-young-map). Values are assigned by subzone within each HNFR, so all forest in a subzone has the same value and the maps do not show variation within a subzone.
 
 ```{r}
 #| label: hazard-map-data
@@ -1346,12 +1315,18 @@ if (file.exists(hazard_gpkg)) {
 
 hazard_map <- hazard_polys |>
   st_simplify(preserveTopology = TRUE, dTolerance = 100) |>      # for drawing speed only
-  left_join(select(vri_hazard, HNFR_table, subzone, habitat_change_hazard),
+  left_join(select(vri_hazard, HNFR_table, subzone, early_rating, mo_rating, old_rating,
+                   habitat_change_hazard),
             by = c("HNFR_table", "subzone")) |>
-  mutate(
-    hazard = coalesce(as.character(habitat_change_hazard), "Not rated"),
-    hazard = factor(hazard, levels = c(hazard_levels, "Not rated"))
-  )
+  left_join(vri_comp |>
+              filter(age_class == "Young") |>
+              transmute(HNFR_table, subzone, young_departure = observed - median),
+            by = c("HNFR_table", "subzone")) |>
+  mutate(across(c(early_rating, mo_rating, old_rating, habitat_change_hazard),
+                ~ factor(coalesce(as.character(.x), "Not rated"),
+                         levels = c(hazard_levels, "Not rated"))))
+
+map_cols <- c(hazard_cols, "Not rated" = "grey80")
 
 aoi <- st_read(file.path(spatialDir, "AOI_50k.gpkg"), quiet = TRUE) |>
   st_transform(st_crs(hazard_map))
@@ -1364,10 +1339,52 @@ aoi <- st_read(file.path(spatialDir, "AOI_50k.gpkg"), quiet = TRUE) |>
 #| fig-height: 8.5
 
 ggplot(hazard_map) +
-  geom_sf(aes(fill = hazard), colour = "grey40", linewidth = 0.1, show.legend = "polygon") +
+  geom_sf(aes(fill = habitat_change_hazard), colour = "grey40", linewidth = 0.1, show.legend = TRUE) +
   geom_sf(data = aoi, fill = NA, colour = "black", linewidth = 0.5, show.legend = FALSE) +
-  scale_fill_manual(values = c(hazard_cols, "Not rated" = "grey80"),
+  scale_fill_manual(values = map_cols,
                     name = "Habitat change\nhazard", drop = FALSE) +
+  theme_void(base_size = 11) +
+  theme(legend.position = "right")
+```
+
+```{r}
+#| label: fig-indicator-maps
+#| fig-cap: "Indicator and hazard ratings by BEC subzone. Early seral increase and mature + old loss use three classes (Low, Moderate, High) and are combined into the habitat change hazard. Old forest loss is rated separately. Grey, white and black line as in the previous map."
+#| fig-width: 10
+#| fig-height: 9
+
+indicator_labels <- c(early_rating = "Early seral increase",
+                      mo_rating    = "Mature + old loss",
+                      old_rating   = "Old forest loss",
+                      habitat_change_hazard = "Habitat change hazard")
+
+hazard_map |>
+  select(all_of(names(indicator_labels))) |>
+  pivot_longer(all_of(names(indicator_labels)),
+               names_to = "indicator", values_to = "rating") |>
+  mutate(indicator = factor(indicator_labels[indicator], levels = indicator_labels)) |>
+  ggplot() +
+  geom_sf(aes(fill = rating), colour = NA, show.legend = TRUE) +
+  geom_sf(data = aoi, fill = NA, colour = "black", linewidth = 0.4, show.legend = FALSE) +
+  facet_wrap(~ indicator, nrow = 2) +
+  scale_fill_manual(values = map_cols, name = "Rating", drop = FALSE) +
+  theme_void(base_size = 11) +
+  theme(legend.position = "right",
+        strip.text = element_text(face = "bold", margin = margin(t = 4, b = 6)))
+```
+
+```{r}
+#| label: fig-young-map
+#| fig-cap: "Departure of current Young forest from the historic median (percentage points). Blue = less Young forest than the historic median; red = more; outlined white = close to the median. Grey = no historic estimate."
+#| fig-width: 9
+#| fig-height: 8.5
+
+ggplot(hazard_map) +
+  geom_sf(aes(fill = young_departure), colour = "grey40", linewidth = 0.1) +
+  geom_sf(data = aoi, fill = NA, colour = "black", linewidth = 0.5) +
+  scale_fill_gradient2(low = "#2166AC", mid = "white", high = "#B2182B", midpoint = 0,
+                       na.value = "grey80",
+                       name = "Young forest:\ncurrent - historic\n(% points)") +
   theme_void(base_size = 11) +
   theme(legend.position = "right")
 ```
