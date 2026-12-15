@@ -19,6 +19,19 @@ spatialOutDir <- file.path(OutDir,'spatial')
 aoi <-  st_read(file.path(spatialDir, "AOI_50k.gpkg"))
 aoi_wkt <- st_as_text(st_as_sfc(st_bbox(aoi)))
 
+# location of the natural age class maps # 2024 and 2010
+
+nac_dir <- fs::path('../BuMo_Analysis/Age_class_analysis/sync-download')
+
+list.files('../BuMo_Analysis/Age_class_analysis/sync-download')
+
+# 2024 fires 
+
+
+
+
+
+
 # check if file already exists otherwise 
 if(!file.exists(fs::path(spatialOutDir, "BEC_hnfr_BuMo_forest_mask_vri25int1.gpkg"))){
     
@@ -581,6 +594,139 @@ p_hazard_tiles <- hazard_data |>
 # ))
 
 
+## Generate a plot for the 2025 map showing hazards: 
 
+### NOT YET TESTED. 
+###################################################################################
+## Map the habitat change hazard ratings
+## Run after `comparison` and `habitat_hazard` are created
+##
+## Joins the ratings to the BEC / HNFR forest mask polygons by HNFR and subzone,
+## writes a GeoPackage, and draws maps of each rating.
+###################################################################################
 
+library(sf)
+library(dplyr)
+library(tidyr)
+library(ggplot2)
+
+hazard_levels <- c("Very Low", "Low", "Moderate", "High", "Very High")
+hazard_cols   <- c("Very Low" = "#1A9850", "Low" = "#91CF60", "Moderate" = "#FEE08B",
+                   "High" = "#FC8D59", "Very High" = "#D73027", "Not rated" = "grey85")
+
+# Rating as a factor, with unrated areas shown as "Not rated" (maps only)
+as_rating <- function(x) {
+  x <- as.character(x)
+  factor(if_else(is.na(x), "Not rated", x), levels = c(hazard_levels, "Not rated"))
+}
+
+# ---- 1. Polygons: BEC / HNFR forest mask, dissolved to HNFR x subzone ----------------
+becfr <- st_read(fs::path(spatialOutDir, "BEC_hnfr_BuMo_forest_mask.gpkg"))
+
+bec_subzone <- becfr |>
+  filter(matched == TRUE) |>
+  mutate(
+    subzone    = sub("[0-9].*$", "", MAP_LABEL),
+    HNFR_table = as.character(HNFR_table)
+  ) |>
+  st_make_valid() |>
+  group_by(HNFR_table, subzone) |>
+  summarise(.groups = "drop") |>                         # dissolve to one feature each
+  st_make_valid() |>
+  mutate(area_ha = round(as.numeric(st_area(geom)) / 10000, 1))
+
+# ---- 2. Attributes: ratings + current vs historic amounts for each age class ------------
+ratings <- habitat_hazard |>
+  mutate(
+    subzone    = as.character(subzone),
+    HNFR_table = as.character(HNFR_table),
+    across(c(early_rating, mo_rating, old_rating, habitat_change_hazard), as.character),
+    across(c(early_lik, mo_lik, old_lik), ~ round(.x * 100, 1))   # likelihood as %
+  )
+
+age_values <- comparison |>
+  mutate(subzone = as.character(subzone), HNFR_table = as.character(HNFR_table)) |>
+  select(HNFR_table, subzone, age_class, observed, median, deviation, z_score) |>
+  mutate(across(c(observed, median, deviation, z_score), ~ round(.x, 2))) |>
+  pivot_wider(names_from = age_class,
+              values_from = c(observed, median, deviation, z_score),
+              names_glue = "{age_class}_{.value}")                 # e.g. Young_observed
+
+hazard_sf <- bec_subzone |>
+  left_join(ratings,    by = c("HNFR_table", "subzone")) |>
+  left_join(age_values, by = c("HNFR_table", "subzone")) |>
+  mutate(habitat_change_hazard = factor(habitat_change_hazard, levels = hazard_levels))
+
+# Check: subzones on the map with no rating (e.g. not calculated, or HNFR mismatch)
+hazard_sf |>
+  st_drop_geometry() |>
+  filter(is.na(habitat_change_hazard)) |>
+  select(HNFR_table, subzone, area_ha)
+
+# ---- 3. Write the spatial output ----------------------------------------------------
+st_write(hazard_sf, fs::path(spatialOutDir, "bumo_habitat_change_hazard.gpkg"),
+         layer = "hazard_subzone", append = FALSE)
+
+# ---- 4. Maps ----------------------------------------------------------------------
+# Simplified copy for plotting only (faster to draw; the gpkg keeps full detail)
+hazard_plot <- st_simplify(hazard_sf, preserveTopology = TRUE, dTolerance = 100) |>
+  mutate(hazard_map = as_rating(habitat_change_hazard))
+
+# Map 1: Habitat Change Hazard
+p_map_hazard <- ggplot(hazard_plot) +
+  geom_sf(aes(fill = hazard_map), colour = "grey40", linewidth = 0.1) +
+  geom_sf(data = aoi, fill = NA, colour = "black", linewidth = 0.4) +
+  scale_fill_manual(values = hazard_cols, drop = FALSE, name = "Habitat change\nhazard") +
+  labs(
+    title    = "Habitat change hazard by BEC subzone",
+    subtitle = "B.C. Forest Biodiversity Protocol (2020); current conditions from VRI 2025"
+  ) +
+  theme_void(base_size = 11) +
+  theme(plot.title = element_text(face = "bold"), legend.position = "right")
+
+# Map 2: all four ratings side by side
+ratings_long <- hazard_plot |>
+  select(HNFR_table, subzone, early_rating, mo_rating, old_rating, habitat_change_hazard) |>
+  mutate(habitat_change_hazard = as.character(habitat_change_hazard)) |>
+  pivot_longer(c(early_rating, mo_rating, old_rating, habitat_change_hazard),
+               names_to = "indicator", values_to = "rating") |>
+  mutate(
+    indicator = factor(indicator,
+                       levels = c("early_rating", "mo_rating", "old_rating", "habitat_change_hazard"),
+                       labels = c("Early seral increase", "Mature + old loss",
+                                  "Old forest loss", "Habitat change hazard")),
+    rating = as_rating(rating)
+  )
+
+p_map_ratings <- ggplot(ratings_long) +
+  geom_sf(aes(fill = rating), colour = NA) +
+  geom_sf(data = aoi, fill = NA, colour = "black", linewidth = 0.3) +
+  facet_wrap(~ indicator, nrow = 2) +
+  scale_fill_manual(values = hazard_cols, drop = FALSE, name = "Rating") +
+  labs(title = "Indicator and hazard ratings by BEC subzone") +
+  theme_void(base_size = 11) +
+  theme(plot.title = element_text(face = "bold"),
+        strip.text = element_text(face = "bold"),
+        legend.position = "right")
+
+# Map 3: departure of Young forest from the historic median (percentage points)
+p_map_young <- ggplot(hazard_plot) +
+  geom_sf(aes(fill = Young_deviation), colour = "grey40", linewidth = 0.1) +
+  geom_sf(data = aoi, fill = NA, colour = "black", linewidth = 0.4) +
+  scale_fill_gradient2(low = "#2166AC", mid = "white", high = "#B2182B", midpoint = 0,
+                       na.value = "grey85", name = "Young forest:\ncurrent - historic\n(% points)") +
+  labs(title = "Departure of current young forest from the historic median") +
+  theme_void(base_size = 11) +
+  theme(plot.title = element_text(face = "bold"))
+
+p_map_hazard
+p_map_ratings
+p_map_young
+
+ggsave(fs::path(OutDir, "map_habitat_change_hazard.png"), p_map_hazard,
+       width = 9, height = 9, dpi = 300, bg = "white")
+ggsave(fs::path(OutDir, "map_hazard_indicator_ratings.png"), p_map_ratings,
+       width = 12, height = 11, dpi = 300, bg = "white")
+ggsave(fs::path(OutDir, "map_young_forest_departure.png"), p_map_young,
+       width = 9, height = 9, dpi = 300, bg = "white")
 
