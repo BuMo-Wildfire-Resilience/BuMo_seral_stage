@@ -46,13 +46,23 @@ k        <- 1.5                      # multiplier for estimated min / max limits
 sd_divisor <- 2.56                   # SD = (upper - lower) / 2.56, i.e. range = +/- 1.28 SD
 sd_ci    <- round((2 * pnorm(sd_divisor / 2) - 1) * 100)   # interval this implies (80%)
 
-# Approach 2 (local roll-back): same settings as 02_approach2.R
-a2_age_file <- "bumo_age_bec_2024_test.csv"   # area by age, written by 02_approach2.R
-stop_year   <- 1800                  # earliest snapshot to attempt
+# Approach 2 (local roll-back): same settings as 02_approach_2.R
+a2_age_file <- "bumo_natural_age_bec.csv"   # area by age, BEC and year (2010 and 2024), written by 02_approach_2.R
 step_yrs    <- 10                    # width of each age class and roll-back step (years)
 min_old_pct <- 5                     # stop when < 5% of the area is old enough to inform a step
-hist_from   <- 1800                  # historical period used for the mean disturbance rate
+
+# Historic period: 2010 ages rolled back to 1800 (gives the fire cycles and ranges)
+hist_year   <- 2010                  # year the age layer represents
+hist_stop   <- 1800                  # earliest snapshot to attempt
+hist_from   <- 1800                  # period used for the mean disturbance rate
 hist_to     <- 2010
+
+# Recent period: 2024 ages rolled back to 2004 (recent disturbance rate only)
+recent_year <- 2024
+recent_stop <- 2004
+recent_from <- 2004
+recent_to   <- 2024
+
 trunc_age   <- 200                   # truncation age for the truncated fit
 ci_level    <- 0.80                  # confidence level for the fire cycle
 ci_version  <- "Truncated"           # which fit gives the lower / upper fire cycle
@@ -69,6 +79,7 @@ age_cols   <- c(Young = "#A6D854", Mid = "#4DAC26", Mature = "#1B7837", Old = "#
 hnfr_lab   <- function(x) paste("HNFR", x)
 approach_cols <- c("Approach 1 (published fire cycles)"       = "#7570B3",
                    "Approach 2 (local roll-back fire cycles)" = "#D95F02")
+hnfr_fill  <- scale_fill_viridis_d(begin = 0.25, end = 0.95, guide = "none")   # one colour per HNFR
 
 theme_seral <- theme_minimal(base_size = 11) +
   theme(
@@ -91,21 +102,21 @@ pct <- function(x) percent(x, accuracy = 0.1)
 
 **Files needed**
 
-- [ ] Final 2024 natural age-class rasters from Eclipse for HNFR 4b, 7 and 8 (`age_2024_<HNFR>.tif`)
-- [ ] Final 2010 natural age-class rasters from Eclipse for all HNFRs (`age_2010_<HNFR>.tif`)
+- [x] Final 2024 natural age-class raster from Eclipse (`age_2024_all.tif`)
+- [x] Final 2010 natural age-class raster from Eclipse (`age_2010_all.tif`)
 
 **Analysis to do**
 
-- [ ] Rerun Approach 2 with the final 2024 layers for all HNFRs (@sec-approach2 currently uses a test file)
-- [ ] Run the roll-back from the 2010 layers to 1800, and use the 2024 layers for the most recent period (2004 onward)
-- [ ] Correct the overlapping age bins in the truncated fit (Approach 2)
+- [x] Rerun Approach 2 with the final age layers for all HNFRs
+- [x] Run the roll-back from the 2010 layer to 1800, and use the 2024 layer for the most recent period (2004 onward)
+- [ ] Correct the overlapping age bins in the truncated fit (Approach 2). Not triggered by the 2010 fit, where the bins start at age 0; still needed if the fit is run on the 2024 ages
 - [ ] Check the hazard maps (@fig-hazard-map, @fig-indicator-maps and @fig-young-map) once the ratings are final
 - [ ] Update the VRI 2025 comparison once the decisions below are made
 
 **Decisions and confirmations**
 
 - [ ] Confirm the BEC units, age class boundaries and BEC version
-- [ ] Confirm the fire cycle for CWHds2, which is listed in HNFR 6b but has the HNFR 7 range (250–500 years)
+- [ ] Confirm the CWHds2 changes: the fire cycle is now the HNFR 6b range (120–250 years) and the age class breaks are now 40 / 120 / 250 years
 - [ ] Decide how to set the range and SD where the median falls outside the lower-to-upper range (Mature forest in HNFR 6b)
 - [ ] Decide how to treat BEC polygons that do not match the mapped fire regime (currently dropped)
 - [ ] Decide how to treat stands older than 200 years in the truncated fit (currently "older than 200, exact age unknown")
@@ -118,9 +129,9 @@ This document describes how expected proportions of Young, Mid, Mature and Old f
 
 | | Approach 1 | Approach 2 |
 |---|---|---|
-| Source of the fire cycle | Published estimates and expert interpretation | Local disturbance rates from rolling back the natural age-class layer |
+| Source of the fire cycle | Published estimates and expert interpretation | Local disturbance rates from rolling back the `r hist_year` natural age-class layer to `r hist_stop` |
 | Lower and upper fire cycle | BuMo minimum and maximum, or the Andison relationship where only one value is available | `r ci_level * 100`% confidence interval from a negative exponential fit to the local ages |
-| Coverage | All HNFRs | HNFRs with a completed age layer (see @sec-approach2) |
+| Coverage | All HNFRs | All HNFRs with aged forest in the natural age-class layers (see @sec-approach2) |
 
 The document is ordered as follows:
 
@@ -597,21 +608,40 @@ est_limits |>
 
 # Approach 2: local fire cycles from roll-back {#sec-approach2}
 
-Approach 2 estimates fire cycles from the age structure of the BuMo forest itself. Historical age-class snapshots are recreated by rolling back the current natural age-class layer in `r step_yrs`-year steps. The area disturbed in each step gives a local disturbance rate, which is converted to a fire cycle and run through the same survivorship model as Approach 1.
+Approach 2 estimates fire cycles from the age structure of the BuMo forest itself. Historical age-class snapshots are recreated by rolling back a natural age-class layer in `r step_yrs`-year steps. The area disturbed in each step gives a local disturbance rate, which is converted to a fire cycle and run through the same survivorship model as Approach 1.
+
+Two age layers are used:
+
+- **`r hist_year` layer**, rolled back to `r hist_stop`. This gives the historic disturbance rate, the fire cycles and the seral ranges.
+- **`r recent_year` layer**, rolled back to `r recent_stop`. This gives the disturbance rate for the most recent two decades, which is compared with the historic rate but not used for the fire cycles.
 
 ```{r}
 #| label: a2-read
 
 bec_age_all <- read.csv(file.path(dataOutDir, a2_age_file)) |>
+  select(-any_of("X")) |>
   mutate(HNFR = as.character(HNFR))
 
-bec_age <- bec_age_all |> filter(!is.na(age), age >= 0)   # limited to aged areas
+aged <- function(df) filter(df, !is.na(age), age >= 0)     # limited to aged areas
 
-start_year <- unique(bec_age$year)      # year the age data represent
-stopifnot(length(start_year) == 1)      # one age year at a time
+bec_age_hist   <- bec_age_all |> filter(year == hist_year)   |> aged()
+bec_age_recent <- bec_age_all |> filter(year == recent_year) |> aged()
+stopifnot(nrow(bec_age_hist) > 0, nrow(bec_age_recent) > 0)
 
-a2_hnfrs   <- sort(unique(bec_age$HNFR))
+a2_hnfrs   <- sort(unique(bec_age_hist$HNFR))
 a2_missing <- setdiff(sort(unique(subzone_area$HNFR_table)), a2_hnfrs)
+
+# Subzones with age class breaks (excludes "Not calculated" units) and their share of
+# each HNFR's area, used to label and order the subzone panels
+calc_subzones <- fire_regime_bec |> filter(!is.na(early_mid)) |> distinct(subzone) |> pull()
+
+panel_key <- bdf |>
+  filter(subzone %in% calc_subzones) |>
+  arrange(HNFR, desc(becfr_percent_hnfr)) |>
+  transmute(HNFR, subzone,
+            panel = paste0(subzone, " (HNFR ", HNFR, ")\n",
+                           round(becfr_percent_hnfr), "% of HNFR area")) |>
+  mutate(panel = factor(panel, levels = panel))
 ```
 
 `r if (length(a2_missing) > 0) paste0("::: {.callout-important}\n## Provisional results\n\nAge layers are available for HNFR ", paste(a2_hnfrs, collapse = ", "), " only. HNFR ", paste(a2_missing, collapse = ", "), " will be added when the final age layers are received.\n:::") else ""`
@@ -620,7 +650,7 @@ a2_missing <- setdiff(sort(unique(subzone_area$HNFR_table)), a2_hnfrs)
 
 ### Natural age-class data
 
-Stand age comes from the `r start_year` natural age-class rasters (25 m cells) produced by Eclipse, which represent "stood-up" forest. For each HNFR, the BEC/HNFR forest mask was converted to the same grid, and the area of each age (years) was counted for each BEC variant. As in Approach 1, polygons where the BEC unit did not match the mapped fire regime were dropped, and variants were grouped to subzone. Cells inside the mask with no age were left out, so proportions are of the aged area.
+Stand age comes from the `r hist_year` and `r recent_year` natural age-class rasters (`age_2010_all.tif` and `age_2024_all.tif`, 25 m cells) produced by Eclipse, which represent "stood-up" forest. For each HNFR, the BEC/HNFR forest mask was converted to the same grid, and the area of each age (years) was counted for each BEC variant and year. As in Approach 1, polygons where the BEC unit did not match the mapped fire regime were dropped, and variants were grouped to subzone. Cells inside the mask with no age were left out, so proportions are of the aged area.
 
 ::: {.callout-note collapse="true"}
 ## Aged and unaged area by subzone
@@ -630,15 +660,16 @@ Stand age comes from the `r start_year` natural age-class rasters (25 m cells) p
 
 bec_age_all |>
   mutate(aged = !is.na(age) & age >= 0) |>
-  group_by(HNFR, Subzone = subzone) |>
+  group_by(Year = year, HNFR, Subzone = subzone) |>
   summarise(aged_ha = sum(area_ha[aged]), no_age_ha = sum(area_ha[!aged]), .groups = "drop") |>
   transmute(
-    HNFR, Subzone,
+    Year, HNFR, Subzone,
     `Aged area (ha)` = comma(aged_ha, accuracy = 1),
     `No age (ha)`    = comma(no_age_ha, accuracy = 1),
     `% with no age`  = round(no_age_ha / (aged_ha + no_age_ha) * 100, 1)
   ) |>
-  kable(align = "llrrr")
+  arrange(HNFR, Subzone, Year) |>
+  kable(align = "rllrrr")
 ```
 :::
 
@@ -650,23 +681,25 @@ $$
 A'_{j-1} = A_j \left(1 + \frac{A_1}{\sum_{i \ge 2} A_i}\right), \quad j = 2, \dots, n
 $$
 
-where $A_j$ is the area in age class *j*. The total area stays constant. Steps continue back towards `r stop_year`, and stop earlier if stands old enough to inform the next step cover less than `r min_old_pct`% of the area.
+where $A_j$ is the area in age class *j*. The total area stays constant. The `r hist_year` ages are rolled back towards `r hist_stop` and the `r recent_year` ages back to `r recent_stop`. Each roll-back stops earlier if stands old enough to inform the next step cover less than `r min_old_pct`% of the area.
 
 ```{r}
 #| label: a2-rollback
 
 # Start-year age-class vector for each HNFR x subzone. Class j covers ages [10(j - 1), 10j)
-age_vectors <- bec_age |>
-  mutate(cls = floor(age / step_yrs) + 1) |>
-  group_by(HNFR, subzone, cls) |>
-  summarise(area_ha = sum(area_ha), .groups = "drop") |>
-  group_by(HNFR, subzone) |>
-  complete(cls = seq_len(max(cls)), fill = list(area_ha = 0)) |>
-  arrange(cls, .by_group = TRUE) |>
-  summarise(A = list(area_ha), .groups = "drop")
+make_age_vectors <- function(age_df) {
+  age_df |>
+    mutate(cls = floor(age / step_yrs) + 1) |>
+    group_by(HNFR, subzone, cls) |>
+    summarise(area_ha = sum(area_ha), .groups = "drop") |>
+    group_by(HNFR, subzone) |>
+    complete(cls = seq_len(max(cls)), fill = list(area_ha = 0)) |>
+    arrange(cls, .by_group = TRUE) |>
+    summarise(A = list(area_ha), .groups = "drop")
+}
 
 # Area disturbed in each decade, from rolling back one age-class vector
-rollback <- function(A) {
+rollback <- function(A, start_year, stop_year) {
   total       <- sum(A)
   share_older <- rev(cumsum(rev(A))) / total      # share of start-year area in class >= j
   dist        <- list()
@@ -690,11 +723,44 @@ rollback <- function(A) {
   }
   bind_rows(dist)
 }
+
+# Roll back one age layer: annual area disturbed by subzone and by HNFR, and the mean
+# rate and fire cycle for decades that fall within from-to
+run_rollback <- function(age_df, start_year, stop_year, from, to) {
+  age_vectors   <- make_age_vectors(age_df)
+  subzone_total <- age_vectors |> transmute(HNFR, subzone, total_ha = map_dbl(A, sum))
+
+  aab <- age_vectors |>
+    mutate(out = map(A, rollback, start_year = start_year, stop_year = stop_year)) |>
+    select(HNFR, subzone, out) |>
+    unnest(out) |>
+    left_join(subzone_total, by = c("HNFR", "subzone")) |>
+    mutate(snapshot = decade_end,
+           aab_pct  = disturbed_ha / total_ha / step_yrs * 100)
+
+  # HNFR series: subzones combined, weighted by area
+  aab_hnfr <- aab |>
+    group_by(HNFR, snapshot) |>
+    summarise(aab_pct = sum(disturbed_ha) / sum(total_ha) / step_yrs * 100, .groups = "drop")
+
+  aab_mean <- aab |>
+    filter(decade_start >= from, decade_end <= to) |>
+    group_by(HNFR, subzone) |>
+    summarise(n_decades = n(), first_decade = min(decade_start),
+              mean_aab_pct = mean(aab_pct), .groups = "drop") |>
+    mutate(
+      pct_per_decade = mean_aab_pct * step_yrs,
+      b_rollback = if (b_method == "ln") -step_yrs / log(1 - pct_per_decade / 100)
+                   else 1000 / pct_per_decade
+    )
+
+  list(aab = aab, aab_hnfr = aab_hnfr, aab_mean = aab_mean)
+}
 ```
 
 ### Annual area disturbed and the median fire cycle
 
-The annual area disturbed (%/yr) in each snapshot is the class 1 area divided by the total aged area and the class width. The mean rate for each subzone uses decades that fall fully within `r hist_from`–`r hist_to`. The median fire cycle is:
+The annual area disturbed (%/yr) in each snapshot is the class 1 area divided by the total aged area and the class width. The historic mean rate for each subzone uses decades from the `r hist_year` roll-back that fall fully within `r hist_from`–`r hist_to`. The median fire cycle is:
 
 $$
 b = `r if (b_method == "ln") "\\frac{-10}{\\ln(1 - p)}" else "\\frac{1000}{P}"`
@@ -705,38 +771,29 @@ $$
 ```{r}
 #| label: a2-aab
 
-subzone_total <- age_vectors |>
-  transmute(HNFR, subzone, total_ha = map_dbl(A, sum))
+# Historic: 2010 ages rolled back to 1800 (used for the fire cycles)
+rb_hist  <- run_rollback(bec_age_hist, hist_year, hist_stop, hist_from, hist_to)
+aab      <- rb_hist$aab
+aab_hnfr <- rb_hist$aab_hnfr
+aab_hist <- rb_hist$aab_mean
 
-aab <- age_vectors |>
-  mutate(out = map(A, rollback)) |>
-  select(HNFR, subzone, out) |>
-  unnest(out) |>
-  left_join(subzone_total, by = c("HNFR", "subzone")) |>
-  mutate(snapshot = decade_end,
-         aab_pct  = disturbed_ha / total_ha / step_yrs * 100)
+# Recent: 2024 ages rolled back to 2004 (compared with the historic rate only)
+rb_recent   <- run_rollback(bec_age_recent, recent_year, recent_stop, recent_from, recent_to)
+aab_recent  <- rb_recent$aab
+recent_mean <- rb_recent$aab_mean
 
-# HNFR series: subzones combined, weighted by area
-aab_hnfr <- aab |>
-  group_by(HNFR, snapshot) |>
-  summarise(aab_pct = sum(disturbed_ha) / sum(total_ha) / step_yrs * 100, .groups = "drop")
-
-# Mean historical rate and fire cycle
-aab_hist <- aab |>
-  filter(decade_start >= hist_from, decade_end <= hist_to) |>
-  group_by(HNFR, subzone) |>
-  summarise(n_decades = n(), first_decade = min(decade_start),
-            mean_aab_pct = mean(aab_pct), .groups = "drop") |>
-  mutate(
-    pct_per_decade = mean_aab_pct * step_yrs,
-    b_rollback = if (b_method == "ln") -step_yrs / log(1 - pct_per_decade / 100)
-                 else 1000 / pct_per_decade
-  )
+recent_vs_hist <- aab_hist |>
+  select(HNFR, subzone, hist_aab_pct = mean_aab_pct, hist_b = b_rollback) |>
+  full_join(select(recent_mean, HNFR, subzone, recent_decades = n_decades,
+                   recent_aab_pct = mean_aab_pct, recent_b = b_rollback),
+            by = c("HNFR", "subzone")) |>
+  filter(subzone %in% calc_subzones) |>
+  mutate(ratio = recent_aab_pct / hist_aab_pct)
 ```
 
 ### Confidence interval for the fire cycle
 
-The uncertainty in the fire cycle comes from a negative exponential model fitted to the `r start_year` ages by maximum likelihood, with ages grouped into `r step_yrs`-year bins. Only stands that originated by `r hist_to` are used. Two versions were fitted:
+The uncertainty in the fire cycle comes from a negative exponential model fitted to the `r hist_year` ages by maximum likelihood, with ages grouped into `r step_yrs`-year bins. Only stands that originated by `r hist_to` are used. Two versions were fitted:
 
 - **Untruncated**: all ages are used as mapped.
 - **Truncated**: stands older than `r trunc_age` years are treated as "older than `r trunc_age`, exact age unknown" (Johnson and Gutsell 1994).
@@ -785,9 +842,9 @@ fit_negexp <- function(ages, area, a0, trunc = NULL, w = step_yrs, level = ci_le
   )
 }
 
-a0 <- start_year - hist_to    # only stands that originated by hist_to inform b
+a0 <- hist_year - hist_to     # only stands that originated by hist_to inform b (0 for the 2010 layer)
 
-negexp_fits <- bec_age |>
+negexp_fits <- bec_age_hist |>
   group_by(HNFR, subzone) |>
   summarise(
     Untruncated = list(fit_negexp(age, area_ha, a0)),
@@ -848,13 +905,14 @@ a2_limits <- local_cycles |>
 
 ```{r}
 #| label: fig-a2-aab-hnfr
-#| fig-cap: "Annual area disturbed (%/yr) by snapshot and HNFR, with subzones combined by area. Each bar is the decade ending in the year shown. Each panel has its own y-axis."
+#| fig-cap: !expr 'paste0("Annual area disturbed (%/yr) by snapshot and HNFR, from rolling back the ", hist_year, " ages, with subzones combined by area. Each bar is the decade ending in the year shown. Each panel has its own y-axis.")'
 #| fig-width: 10
 #| fig-height: 4.5
 
 ggplot(aab_hnfr, aes(x = factor(snapshot), y = aab_pct)) +
-  geom_col(fill = "grey90", colour = "black", width = 0.5) +
+  geom_col(aes(fill = HNFR), colour = "black", width = 0.5) +
   facet_wrap(~ HNFR, labeller = labeller(HNFR = hnfr_lab), scales = "free") +
+  hnfr_fill +
   scale_y_continuous(labels = label_number(accuracy = 0.1),
                      expand = expansion(mult = c(0, 0.08))) +
   labs(x = "Year of age-class snapshot", y = "Area disturbed per year (%)") +
@@ -865,21 +923,69 @@ ggplot(aab_hnfr, aes(x = factor(snapshot), y = aab_pct)) +
 
 ```{r}
 #| label: fig-a2-aab-subzone
-#| fig-cap: !expr 'paste0("Annual area disturbed (%/yr) by snapshot and subzone, from rolling back ", start_year, " ages. Dashed line = mean for ", hist_from, " to ", hist_to, ".")'
+#| fig-cap: !expr 'paste0("Annual area disturbed (%/yr) by snapshot and subzone, from rolling back the ", hist_year, " ages. Panels are grouped by HNFR and ordered by the share of the HNFR area held by each subzone. Dashed line = mean for ", hist_from, " to ", hist_to, ". Each panel has its own axes. Units with no age classes (Not calculated) are not shown.")'
 #| fig-width: 11
-#| fig-height: 8
+#| fig-height: 9
 
-ggplot(aab, aes(x = factor(snapshot), y = aab_pct)) +
-  geom_col(fill = "grey90", colour = "black", width = 0.5) +
-  geom_hline(data = aab_hist, aes(yintercept = mean_aab_pct),
-             linetype = "dashed", colour = "#B2182B") +
-  facet_wrap(~ paste0(subzone, " (HNFR ", HNFR, ")"), scales = "free_x") +
+aab |>
+  inner_join(panel_key, by = c("HNFR", "subzone")) |>
+  ggplot(aes(x = factor(snapshot), y = aab_pct)) +
+  geom_col(aes(fill = HNFR), colour = "grey40", linewidth = 0.2, width = 0.5) +
+  geom_hline(data = inner_join(aab_hist, panel_key, by = c("HNFR", "subzone")),
+             aes(yintercept = mean_aab_pct), linetype = "dashed", colour = "#B2182B") +
+  facet_wrap(~ panel, scales = "free") +
+  hnfr_fill +
   scale_y_continuous(labels = label_number(accuracy = 0.1),
                      expand = expansion(mult = c(0, 0.08))) +
   labs(x = "Year of age-class snapshot", y = "Area disturbed per year (%)") +
   theme_seral +
   theme(panel.grid.major.x = element_blank(),
+        strip.text  = element_text(face = "bold", size = 8),
         axis.text.x = element_text(angle = 90, vjust = 0.5, hjust = 1, size = 7))
+```
+
+### Recent disturbance (`r recent_from`–`r recent_to`)
+
+The `r recent_year` ages were rolled back to `r recent_stop` to give the disturbance rate in the two most recent decades. This is compared with the historic mean rate from the `r hist_year` roll-back. A ratio above 1 means more area was disturbed per year recently than historically. The recent rate rests on `r max(recent_mean$n_decades, na.rm = TRUE)` decades at most, so the implied fire cycle is shown for comparison only and is not used in the model.
+
+```{r}
+#| label: fig-a2-recent
+#| fig-cap: !expr 'paste0("Annual area disturbed (%/yr) by subzone in the ", recent_from, " to ", recent_to, " roll-back (bars), with the historic mean rate for ", hist_from, " to ", hist_to, " (dashed line). Each panel has its own y-axis.")'
+#| fig-width: 11
+#| fig-height: 9
+
+aab_recent |>
+  inner_join(panel_key, by = c("HNFR", "subzone")) |>
+  ggplot(aes(x = factor(snapshot), y = aab_pct)) +
+  geom_col(aes(fill = HNFR), colour = "grey40", linewidth = 0.2, width = 0.5) +
+  geom_hline(data = inner_join(aab_hist, panel_key, by = c("HNFR", "subzone")),
+             aes(yintercept = mean_aab_pct), linetype = "dashed", colour = "#B2182B") +
+  facet_wrap(~ panel, scales = "free_y") +
+  hnfr_fill +
+  scale_y_continuous(labels = label_number(accuracy = 0.1),
+                     expand = expansion(mult = c(0, 0.08))) +
+  labs(x = "Year of age-class snapshot", y = "Area disturbed per year (%)") +
+  theme_seral +
+  theme(panel.grid.major.x = element_blank(),
+        strip.text = element_text(face = "bold", size = 8))
+```
+
+```{r}
+#| label: tbl-a2-recent
+#| tbl-cap: "Mean annual area disturbed (%/yr) in the recent and historic periods, and the fire cycle (years) each implies."
+
+recent_vs_hist |>
+  arrange(HNFR, subzone) |>
+  transmute(
+    HNFR, Subzone = subzone,
+    `Historic rate (%/yr)` = round(hist_aab_pct, 2),
+    `Recent rate (%/yr)`   = round(recent_aab_pct, 2),
+    `Recent / historic`    = round(ratio, 2),
+    `Historic fire cycle`  = round(hist_b),
+    `Recent fire cycle`    = round(recent_b),
+    `Recent decades`       = recent_decades
+  ) |>
+  kable(align = "llrrrrrr")
 ```
 
 ### Local fire cycles
@@ -1428,7 +1534,9 @@ The protocol's hazard rating is built to detect habitat change from forestry-typ
 
 ## Approach 2
 
-`r if (length(a2_missing) > 0) paste0("- **Coverage is incomplete.** Results are for HNFR ", paste(a2_hnfrs, collapse = ", "), " only and use the ", start_year, " age layer.") else paste0("- **Age data** are from the ", start_year, " age layer only.")`
+`r if (length(a2_missing) > 0) paste0("- **Coverage is incomplete.** Results are for HNFR ", paste(a2_hnfrs, collapse = ", "), " only. HNFR ", paste(a2_missing, collapse = ", "), " has no aged forest in the ", hist_year, " layer.") else ""`
+- **Two age layers are used for different purposes.** The fire cycles and ranges come from the `r hist_year` layer only. The `r recent_year` layer gives the `r recent_from`–`r recent_to` rate, which is compared with the historic rate but does not change the fire cycles. The two layers come from separate Eclipse runs, so part of any difference between them may come from the layers rather than from fire.
+- **The recent rate rests on two decades,** so its implied fire cycle is very uncertain and is shown for comparison only.
 - **Older decades are less certain.** Evidence of past fires is removed by later fires, so the early snapshots rest on a small area of old stands. The roll-back stops when less than `r min_old_pct`% of the area can inform a step.
 - **Reallocation assumes fire burned all ages equally.** Each decade's disturbed area is returned to the older classes in proportion to their area, which is consistent with *c* = 1.
 - **The median and the interval come from different methods.** The median is from the roll-back rate and the interval width is from the negative exponential fit.
@@ -1540,8 +1648,9 @@ if (write_outputs) {
   )
   write.csv(
     mutate(a2_limits, across(estmin:stdev, ~ round(.x * 100, 1))),
-    file.path(dataOutDir, "bumo50k_subzone_approach2_estimates.csv"), row.names = FALSE
+    file.path(dataOutDir, "bumo50k_subzone_2010_approach2_estimates.csv"), row.names = FALSE
   )
-  write.csv(local_cycles, file.path(dataOutDir, "bumo_approach2_fire_cycles.csv"), row.names = FALSE)
+  write.csv(local_cycles, file.path(dataOutDir, "bumo_2010_approach2_fire_cycles.csv"), row.names = FALSE)
+  write.csv(recent_vs_hist, file.path(dataOutDir, "bumo_approach2_recent_vs_historic_rate.csv"), row.names = FALSE)
 }
 ```
