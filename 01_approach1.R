@@ -117,13 +117,13 @@ bec_key <- tribble(
   "ESSFmc",   "6b",  "<40",            "40-120", "120-250", ">250", "NDT2", NA,                                            
   "ESSFmcw",  "6b",  "<40",            "40-120", "120-250", ">250", "NDT2", "converted to ESSFmc value and updated NDT",   
   "ESSFxv1",  "6b",  "<40",            "40-120", "120-250", ">250", NA,     NA,                                            
+  "CWHds2",   "6b",  "<40",            "40-120", "120-250", ">250", "NDT2", NA,     
   "ESSFxvp",  "6b",  "Not calculated",       NA,       NA,      NA, "NDT5", "updated to Not calculated",          
   "ESSFmv1",  "7",   "<40",            "40-120", "120-250", ">250", "NDT2", NA,                                            
   "ESSFmv3",  "7",   "<40",            "40-120", "120-250", ">250", "NDT2", NA,                                            
   "SBSwk3",   "7",   "<40",            "40-100", "100-140", ">140", "NDT3", NA,                                            
   "SBSwk3a",  "7",   "<40",            "40-100", "100-140", ">140", "NDT3", NA,                                            
   "BWBSdk",   "7",   "<40",            "40-100", "100-140", ">140", "NDT3", NA,                                            
-  "CWHds2",   "6b",  "<40",            "40-100", "100-140", ">140", "NDT2", NA,                                            
   "ESSFmk",   "8",   "<40",            "40-120", "120-250", ">250", "NDT2", NA,                                            
   "ESSFmkw",  "8",   "<40",            "40-120", "120-250", ">250", "NDT2", "updated to ESSF mk values",                   
   "ESSFwv",   "8",   "<40",            "40-120", "120-250", ">250", "NDT1", NA,                                            
@@ -189,12 +189,12 @@ fire_interval_key <- tribble(
   "ESSFmcw",  "6b",        120,          250,          NA,       NA,            NA,            NA,
   "ESSFxv1",  "6b",        120,          250,          NA,       NA,            NA,            200,  
   "ESSFxvp",  "6b",        120,          250,          NA,       NA,            NA,            NA,   
+  "CWHds2",   "6b",        120,          250,          NA,       NA,            NA,            200,  
   "BWBSdk",   "7",         250,          500,          NA,       NA,            NA,            100, 
   "ESSFmv1",  "7",         250,          500,          NA,       NA,            NA,            200,
   "ESSFmv3",  "7",         250,          500,          NA,       NA,            NA,            200,
   "SBSwk3",   "7",         250,          500,          NA,       114,           613,           125,
   "SBSwk3a",  "7",         250,          500,          NA,       114,           613,           125,  
-  "CWHds2",   "6b",         250,          500,          NA,       NA,            NA,            200,  
   "MHmm1",    "8",         500,          NA,           NA,       NA,            NA,            350,  
   "MHmm2",    "8",         500,          NA,           NA,       NA,            NA,            350,
   "MHmmp",    "8",         500,          NA,           NA,       NA,            NA,            NA,
@@ -408,7 +408,7 @@ p_safe_subzone <- safe_limits_pc |>
              fill = "white", colour = "black", stroke = 0.8, na.rm = TRUE) +
   facet_grid(HNFR_table ~ age_class, scales = "free", space = "free_y",
              labeller = labeller(HNFR_table = hnfr_lab)) +
-  scale_colour_manual(values = age_cols_line, guide = "none") +
+  scale_colour_manual(values = age_cols, guide = "none") +
   scale_x_continuous(labels = label_percent(scale = 1)) +
   expand_limits(x = 0) +
   labs(
