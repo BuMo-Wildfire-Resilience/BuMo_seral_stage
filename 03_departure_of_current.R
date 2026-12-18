@@ -5,6 +5,9 @@ library(sf)
 library(terra)
 library(dplyr)
 library(ggplot2)
+library(tidyr)
+library(purrr)
+library(scales)
 
 
 # set up data folders # note these are shared with other github repos for BuMo project 
@@ -250,11 +253,7 @@ habitat_hazard |>
 
 
 ###################################################################################3
-# Generate a few plots to show the difference. 
-
-library(tidyr)
-library(purrr)
-library(scales)
+# Generate a few plots to show the difference.
 
 age_levels  <- c("Young", "Mid", "Mature", "Old")
 hnfr_lab    <- function(x) paste("HNFR", x)
